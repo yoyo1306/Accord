@@ -51,11 +51,13 @@ internal static class Program
         string active = AudioSwitcherEngine.ResolveStartupProfile(presence);
 
         Console.WriteLine($"DataDir={AppPaths.DataDir} (Portable={AppPaths.IsPortable})");
-        Console.WriteLine($"PixelOn={presence.PixelOn} RazerOn={presence.RazerOn} ({presence.RazerRawState}) -> {active}");
+        Console.WriteLine($"PixelOn={presence.PixelOn} RazerOn={presence.RazerOn} ({presence.RazerRawState}) QuestOn={presence.QuestOn} -> {active}");
         Console.WriteLine($"PixelPlay {FormatEndpoint(presence.PixelPlay)}");
         Console.WriteLine($"PixelRec  {FormatEndpoint(presence.PixelRec)}");
         Console.WriteLine($"RazerPlay {FormatEndpoint(presence.RazerPlay)}");
         Console.WriteLine($"RazerRec  {FormatEndpoint(presence.RazerRec)}");
+        Console.WriteLine($"QuestPlay {FormatEndpoint(presence.QuestPlay)}");
+        Console.WriteLine($"QuestRec  {FormatEndpoint(presence.QuestRec)}");
         Console.WriteLine($"Screen    {FormatEndpoint(presence.Screen)}");
         return 0;
     }
@@ -66,6 +68,7 @@ internal static class Program
         string activeProfile = "Screen";
         bool pixelWas = false;
         bool razerWas = false;
+        bool questWas = false;
         bool manualOverride = false;
         long lastManualStamp = 0;
         string lastEvent = "Surveillance démarrée";
@@ -93,12 +96,13 @@ internal static class Program
                 activeProfile = AudioSwitcherEngine.ResolveStartupProfile(presence);
             }
 
-            Log($"Surveillance démarrée (Pixel={presence.PixelOn}, RazerHID={presence.RazerOn} -> {activeProfile})");
+            Log($"Surveillance démarrée (Pixel={presence.PixelOn}, RazerHID={presence.RazerOn}, Quest={presence.QuestOn} -> {activeProfile})");
             engine.RepairSavedNames(backups, Log);
             engine.ApplyProfile(activeProfile, presence, Log);
 
             pixelWas = presence.PixelOn;
             razerWas = presence.RazerOn;
+            questWas = presence.QuestOn;
 
             SettingsStore.SaveWatcherStatus(AudioSwitcherEngine.BuildStatus(
                 presence, activeProfile, manualOverride, Environment.ProcessId, lastEvent));
@@ -121,6 +125,7 @@ internal static class Program
                 HeadsetPresence presence = engine.EvaluatePresence(settings, backups);
                 bool pixelOn = presence.PixelOn;
                 bool razerOn = presence.RazerOn;
+                bool questOn = presence.QuestOn;
 
                 bool hardwareChanged = false;
 
@@ -142,8 +147,15 @@ internal static class Program
                     }
                 }
 
-                // Hardware transitions always take priority and clear manual override
-                if (razerOn && !razerWas)
+                // Hardware transitions always take priority (last connected headset wins) and clear manual override
+                if (questOn && !questWas)
+                {
+                    activeProfile = "Quest";
+                    manualOverride = false;
+                    hardwareChanged = true;
+                    engine.ApplyProfile(activeProfile, presence, Log);
+                }
+                else if (razerOn && !razerWas)
                 {
                     activeProfile = "Razer";
                     manualOverride = false;
@@ -157,15 +169,21 @@ internal static class Program
                     hardwareChanged = true;
                     engine.ApplyProfile(activeProfile, presence, Log);
                 }
+                else if (activeProfile == "Quest" && !questOn && !manualOverride)
+                {
+                    activeProfile = pixelOn ? "Pixel" : (razerOn ? "Razer" : "Screen");
+                    hardwareChanged = true;
+                    engine.ApplyProfile(activeProfile, presence, Log);
+                }
                 else if (activeProfile == "Razer" && !razerOn && !manualOverride)
                 {
-                    activeProfile = pixelOn ? "Pixel" : "Screen";
+                    activeProfile = questOn ? "Quest" : (pixelOn ? "Pixel" : "Screen");
                     hardwareChanged = true;
                     engine.ApplyProfile(activeProfile, presence, Log);
                 }
                 else if (activeProfile == "Pixel" && !pixelOn && !manualOverride)
                 {
-                    activeProfile = razerOn ? "Razer" : "Screen";
+                    activeProfile = questOn ? "Quest" : (razerOn ? "Razer" : "Screen");
                     hardwareChanged = true;
                     engine.ApplyProfile(activeProfile, presence, Log);
                 }
@@ -184,6 +202,7 @@ internal static class Program
 
                 pixelWas = pixelOn;
                 razerWas = razerOn;
+                questWas = questOn;
 
                 SettingsStore.SaveWatcherStatus(AudioSwitcherEngine.BuildStatus(
                     presence, activeProfile, manualOverride, Environment.ProcessId, lastEvent));

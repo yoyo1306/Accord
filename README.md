@@ -15,7 +15,7 @@ Utilitaire Windows 11 en **WinUI 3 / .NET 10** pour renommer durablement les pé
   - Restauration unitaire, restauration globale à la demande ou automatique à l'ouverture de session via la tâche planifiée `AccordRestauration` (exécutée nativement par `Accord.Admin.exe --restore-boot`).
 - **Bascule automatique du son (`Accord.Watcher.exe`)**
   - Surveillance légère en arrière-plan (instance unique, sans fenêtre, journal rotatif à 512 Ko).
-  - Détection matérielle réelle : **Pixel Buds** via l'état Bluetooth natif (`SetupAPI` / `CfgMgr32`), **Razer BlackShark V3 Pro** via requête HID 2,4 GHz directe sur le dongle (`VID_1532` / `PID_0577` / `col04`), et **Écran (Philips Evnia)** en sortie de repli.
+  - Détection matérielle réelle : **Pixel Buds** via l'état Bluetooth natif (`SetupAPI` / `CfgMgr32`), **Razer BlackShark V3 Pro** via requête HID 2,4 GHz directe sur le dongle (`VID_1532` / `PID_0577` / `col04`), **Oculus / Meta Quest** via session active **Quest Link / Air Link** (`OculusDash.exe` + `Oculus Virtual Audio Device`), et **Écran (Philips Evnia)** en sortie de repli.
   - Règles de priorité : dernier casque connecté gagnant, bascule sortie + micro (Multimédia et Communications), réparation silencieuse des noms (`RepairSavedNames`), forçage manuel en un clic depuis le bandeau supérieur et personnalisation optionnelle des cibles dans **Options**.
 - **Interface Windows 11 native & 0 prérequis**
   - Fond **Mica**, barre de titre personnalisée, accent système Windows 11, mode **Clair / Sombre** mémorisé, tiroir **Options** intégré et instance unique.

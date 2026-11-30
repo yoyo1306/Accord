@@ -33,5 +33,7 @@ public sealed class ProfileTargets
     public string PixelRecordingId { get; set; } = string.Empty;
     public string RazerPlaybackId { get; set; } = string.Empty;
     public string RazerRecordingId { get; set; } = string.Empty;
+    public string QuestPlaybackId { get; set; } = string.Empty;
+    public string QuestRecordingId { get; set; } = string.Empty;
     public string ScreenPlaybackId { get; set; } = string.Empty;
 }

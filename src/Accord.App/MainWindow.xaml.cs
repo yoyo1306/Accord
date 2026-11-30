@@ -742,6 +742,7 @@ public sealed partial class MainWindow : Window
                 ManualOverride = manual,
                 PixelConnected = presence.PixelOn,
                 RazerConnected = presence.RazerOn,
+                QuestConnected = presence.QuestOn,
                 RazerStateLabel = presence.RazerRawState switch
                 {
                     RazerHeadsetState.Connected => "Connecté (2,4 GHz)",
@@ -750,6 +751,7 @@ public sealed partial class MainWindow : Window
                 },
                 PixelPlaybackName = presence.PixelPlay?.Name ?? string.Empty,
                 RazerPlaybackName = presence.RazerPlay?.Name ?? string.Empty,
+                QuestPlaybackName = presence.QuestPlay?.Name ?? string.Empty,
                 ScreenPlaybackName = presence.Screen?.Name ?? string.Empty,
                 DefaultPlaybackName = defOut?.Name ?? fileStatus?.DefaultPlaybackName ?? string.Empty,
                 WatcherPid = watcherRunning ? (fileStatus?.WatcherPid ?? 1) : 0
@@ -774,6 +776,7 @@ public sealed partial class MainWindow : Window
             string? defId = AudioCoreCom.GetDefaultEndpoint(0, 1)?.Id;
             if (!string.IsNullOrEmpty(defId))
             {
+                if (p.QuestPlay is not null && string.Equals(p.QuestPlay.Id, defId, StringComparison.OrdinalIgnoreCase)) return "Quest";
                 if (p.PixelPlay is not null && string.Equals(p.PixelPlay.Id, defId, StringComparison.OrdinalIgnoreCase)) return "Pixel";
                 if (p.RazerPlay is not null && string.Equals(p.RazerPlay.Id, defId, StringComparison.OrdinalIgnoreCase)) return "Razer";
                 if (p.Screen is not null && string.Equals(p.Screen.Id, defId, StringComparison.OrdinalIgnoreCase)) return "Screen";
@@ -814,17 +817,21 @@ public sealed partial class MainWindow : Window
         string active = s?.ActiveProfile ?? "Screen";
         bool pixelOn = s?.PixelConnected == true;
         bool razerOn = s?.RazerConnected == true;
+        bool questOn = s?.QuestConnected == true;
 
         PixelProfileSub.Text = pixelOn ? "Connecté" : (string.IsNullOrEmpty(s?.PixelPlaybackName) ? "Absent" : "Veille");
         RazerProfileSub.Text = razerOn ? "Connecté (2,4 GHz)" : (string.IsNullOrEmpty(s?.RazerPlaybackName) ? "Absent" : "Éteint");
+        QuestProfileSub.Text = questOn ? "Link actif" : (string.IsNullOrEmpty(s?.QuestPlaybackName) ? "Absent" : "Veille");
         ScreenProfileSub.Text = string.IsNullOrEmpty(s?.ScreenPlaybackName) ? "Non trouvé" : "Disponible";
 
         PixelProfileDot.Fill = pixelOn ? p.SuccessDot : p.NeutralDot;
         RazerProfileDot.Fill = razerOn ? p.SuccessDot : p.NeutralDot;
+        QuestProfileDot.Fill = questOn ? p.SuccessDot : p.NeutralDot;
         ScreenProfileDot.Fill = !string.IsNullOrEmpty(s?.ScreenPlaybackName) ? p.SuccessDot : p.NeutralDot;
 
         StyleProfileButton(PixelProfileButton, PixelProfileSub, active == "Pixel", p);
         StyleProfileButton(RazerProfileButton, RazerProfileSub, active == "Razer", p);
+        StyleProfileButton(QuestProfileButton, QuestProfileSub, active == "Quest", p);
         StyleProfileButton(ScreenProfileButton, ScreenProfileSub, active == "Screen", p);
     }
 
@@ -1290,6 +1297,8 @@ public sealed partial class MainWindow : Window
             FillTargetCombo(PixelRecCombo, recordingOptions, _settings.Profiles.PixelRecordingId);
             FillTargetCombo(RazerPlayCombo, playbackOptions, _settings.Profiles.RazerPlaybackId);
             FillTargetCombo(RazerRecCombo, recordingOptions, _settings.Profiles.RazerRecordingId);
+            FillTargetCombo(QuestPlayCombo, playbackOptions, _settings.Profiles.QuestPlaybackId);
+            FillTargetCombo(QuestRecCombo, recordingOptions, _settings.Profiles.QuestRecordingId);
             FillTargetCombo(ScreenPlayCombo, playbackOptions, _settings.Profiles.ScreenPlaybackId);
         }
         finally
@@ -1331,6 +1340,8 @@ public sealed partial class MainWindow : Window
         _settings.Profiles.PixelRecordingId = GetSelectedComboTag(PixelRecCombo);
         _settings.Profiles.RazerPlaybackId = GetSelectedComboTag(RazerPlayCombo);
         _settings.Profiles.RazerRecordingId = GetSelectedComboTag(RazerRecCombo);
+        _settings.Profiles.QuestPlaybackId = GetSelectedComboTag(QuestPlayCombo);
+        _settings.Profiles.QuestRecordingId = GetSelectedComboTag(QuestRecCombo);
         _settings.Profiles.ScreenPlaybackId = GetSelectedComboTag(ScreenPlayCombo);
         SettingsStore.Save(_settings);
 
@@ -1444,6 +1455,11 @@ public sealed partial class MainWindow : Window
     private static string GetDeviceGlyph(AudioDevice d)
     {
         if (d.Flow == "Capture") return "\uE720"; // Microphone
+        if (d.Name.Contains("Oculus", StringComparison.OrdinalIgnoreCase) ||
+            d.Description.Contains("Oculus", StringComparison.OrdinalIgnoreCase) ||
+            d.Name.Contains("Quest", StringComparison.OrdinalIgnoreCase) ||
+            d.Description.Contains("Quest", StringComparison.OrdinalIgnoreCase))
+            return "\uEC94"; // VR Headset
         if (d.Name.Contains("Razer", StringComparison.OrdinalIgnoreCase) ||
             d.Description.Contains("BlackShark", StringComparison.OrdinalIgnoreCase) ||
             d.Description.Contains("Headset", StringComparison.OrdinalIgnoreCase))
@@ -1461,6 +1477,7 @@ public sealed partial class MainWindow : Window
     {
         "Pixel" => "Pixel Buds",
         "Razer" => "Razer",
+        "Quest" => "Quest (VR)",
         _ => "Écran"
     };
 

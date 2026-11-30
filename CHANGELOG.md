@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.1.0 — 2026-11-30
+
+### Nouveautés
+- **Prise en charge du casque VR Oculus / Meta Quest dans la bascule automatique** :
+  - Détection fiable des sessions **Quest Link (USB)** et **Air Link** via le cycle de vie de `OculusDash.exe` (évite les faux positifs liés à `Oculus Virtual Audio Device` qui reste toujours `Actif` dans Windows).
+  - Bascule automatique de la sortie **et** du micro vers `Oculus Virtual Audio Device` dès la connexion du Quest, avec retour automatique vers le casque suivant ou l'écran dès la fin de session (priorité au démarrage : `Quest > Pixel > Razer > Écran`, dernier casque connecté gagnant en cours de session).
+  - Nouveau bouton de profil **Quest** dans le bandeau supérieur (statut en direct + bascule manuelle en un clic) et sélecteurs optionnels **Quest (VR) — Sortie / Micro** dans le tiroir **Options**.
+
 ## 2.0.2 — 2026-11-25
 
 ### Correctifs

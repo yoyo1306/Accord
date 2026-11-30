@@ -10,12 +10,15 @@ public sealed class HeadsetPresence
 {
     public bool PixelOn { get; init; }
     public bool RazerOn { get; init; }
+    public bool QuestOn { get; init; }
     public RazerHeadsetState RazerRawState { get; init; }
 
     public LiveAudioEndpoint? PixelPlay { get; init; }
     public LiveAudioEndpoint? PixelRec { get; init; }
     public LiveAudioEndpoint? RazerPlay { get; init; }
     public LiveAudioEndpoint? RazerRec { get; init; }
+    public LiveAudioEndpoint? QuestPlay { get; init; }
+    public LiveAudioEndpoint? QuestRec { get; init; }
     public LiveAudioEndpoint? Screen { get; init; }
 }
 
@@ -54,6 +57,16 @@ public sealed class AudioSwitcherEngine
             devices, "Recording", targets.RazerRecordingId, roles.RazerRec,
             ["*BlackShark*"], null);
 
+        LiveAudioEndpoint? questPlay = ResolveEndpoint(
+            devices, "Playback", targets.QuestPlaybackId, roles.QuestPlay,
+            ["*Oculus Virtual Audio*"], ["*Hands-Free*"])
+            ?? FindLive(devices, "Playback", ["*Quest*"], ["*Hands-Free*"]);
+
+        LiveAudioEndpoint? questRec = ResolveEndpoint(
+            devices, "Recording", targets.QuestRecordingId, roles.QuestRec,
+            ["*Oculus Virtual Audio*"], null)
+            ?? FindLive(devices, "Recording", ["*Quest*"], null);
+
         LiveAudioEndpoint? screen = ResolveEndpoint(
             devices, "Playback", targets.ScreenPlaybackId, roles.Screen,
             ["*Evnia*"], null)
@@ -65,22 +78,27 @@ public sealed class AudioSwitcherEngine
 
         bool pixelOn = pixelPlay is not null && BluetoothDetector.IsDeviceConnected("Pixel Buds");
         bool razerOn = razerPlay is not null && razerRaw == RazerHeadsetState.Connected;
+        bool questOn = questPlay is not null && OculusDetector.IsQuestLinkActive();
 
         return new HeadsetPresence
         {
             PixelOn = pixelOn,
             RazerOn = razerOn,
+            QuestOn = questOn,
             RazerRawState = razerRaw,
             PixelPlay = pixelPlay,
             PixelRec = pixelRec,
             RazerPlay = razerPlay,
             RazerRec = razerRec,
+            QuestPlay = questPlay,
+            QuestRec = questRec,
             Screen = screen
         };
     }
 
     public static string ResolveStartupProfile(HeadsetPresence presence)
     {
+        if (presence.QuestOn) return "Quest";
         if (presence.PixelOn) return "Pixel";
         if (presence.RazerOn) return "Razer";
         return "Screen";
@@ -88,6 +106,15 @@ public sealed class AudioSwitcherEngine
 
     public bool ApplyProfile(string profileName, HeadsetPresence presence, Action<string>? log = null)
     {
+        if (string.Equals(profileName, "Quest", StringComparison.OrdinalIgnoreCase))
+        {
+            if (presence.QuestPlay is null) return false;
+            AudioCoreCom.SetDefaultAllRoles(presence.QuestPlay.Id);
+            if (presence.QuestRec is not null) AudioCoreCom.SetDefaultAllRoles(presence.QuestRec.Id);
+            log?.Invoke($"Profil Quest | sortie={presence.QuestPlay.Name} | micro={presence.QuestRec?.Name ?? "(aucun)"}");
+            return true;
+        }
+
         if (string.Equals(profileName, "Razer", StringComparison.OrdinalIgnoreCase))
         {
             if (presence.RazerPlay is null) return false;
@@ -118,7 +145,12 @@ public sealed class AudioSwitcherEngine
         LiveAudioEndpoint? rec = AudioCoreCom.GetDefaultEndpoint(1, 1);
         bool need = false;
 
-        if (string.Equals(profileName, "Razer", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(profileName, "Quest", StringComparison.OrdinalIgnoreCase))
+        {
+            if (presence.QuestPlay is not null && !string.Equals(play?.Id, presence.QuestPlay.Id, StringComparison.OrdinalIgnoreCase)) need = true;
+            if (presence.QuestRec is not null && !string.Equals(rec?.Id, presence.QuestRec.Id, StringComparison.OrdinalIgnoreCase)) need = true;
+        }
+        else if (string.Equals(profileName, "Razer", StringComparison.OrdinalIgnoreCase))
         {
             if (presence.RazerPlay is not null && !string.Equals(play?.Id, presence.RazerPlay.Id, StringComparison.OrdinalIgnoreCase)) need = true;
             if (presence.RazerRec is not null && !string.Equals(rec?.Id, presence.RazerRec.Id, StringComparison.OrdinalIgnoreCase)) need = true;
@@ -277,6 +309,7 @@ public sealed class AudioSwitcherEngine
             ManualOverride = manualOverride,
             PixelConnected = presence.PixelOn,
             RazerConnected = presence.RazerOn,
+            QuestConnected = presence.QuestOn,
             RazerStateLabel = presence.RazerRawState switch
             {
                 RazerHeadsetState.Connected => "Connecté (2,4 GHz)",
@@ -287,6 +320,8 @@ public sealed class AudioSwitcherEngine
             PixelRecordingName = presence.PixelRec?.Name ?? string.Empty,
             RazerPlaybackName = presence.RazerPlay?.Name ?? string.Empty,
             RazerRecordingName = presence.RazerRec?.Name ?? string.Empty,
+            QuestPlaybackName = presence.QuestPlay?.Name ?? string.Empty,
+            QuestRecordingName = presence.QuestRec?.Name ?? string.Empty,
             ScreenPlaybackName = presence.Screen?.Name ?? string.Empty,
             DefaultPlaybackName = defPlay?.Name ?? string.Empty,
             DefaultRecordingName = defRec?.Name ?? string.Empty,
@@ -300,6 +335,8 @@ public sealed class AudioSwitcherEngine
         public DeviceBackup? PixelRec;
         public DeviceBackup? RazerPlay;
         public DeviceBackup? RazerRec;
+        public DeviceBackup? QuestPlay;
+        public DeviceBackup? QuestRec;
         public DeviceBackup? Screen;
     }
 
@@ -317,6 +354,10 @@ public sealed class AudioSwitcherEngine
                 roles.RazerPlay = rec;
             if (!render && roles.RazerRec is null && (Eq(rec.Name, "Razer") || Like(rec.Description, "*BlackShark*")))
                 roles.RazerRec = rec;
+            if (render && roles.QuestPlay is null && (Like(rec.Description, "*Oculus Virtual Audio*") || Like(rec.Name, "*Quest*") || Like(rec.Description, "*Quest*")))
+                roles.QuestPlay = rec;
+            if (!render && roles.QuestRec is null && (Like(rec.Description, "*Oculus Virtual Audio*") || Like(rec.Name, "*Quest*") || Like(rec.Description, "*Quest*")))
+                roles.QuestRec = rec;
             if (render && roles.Screen is null && (Eq(rec.Name, "Philips") || Like(rec.Description, "*Evnia*")))
                 roles.Screen = rec;
         }
