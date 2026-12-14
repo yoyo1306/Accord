@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.2 — 2026-12-14
+
+### Correctifs
+- **Type PnP `DEVPKEY_DeviceContainer_FriendlyName`** : correction du type registre PnP (`0xFFFF0012` = `0xFFFF0000 | DEVPROP_TYPE_STRING` au lieu de `0x00120000`), évitant l'erreur `0x80070057` de `DevGetObjects` après renommage d'un périphérique.
+- **Réparation automatique à l'installation** : `Accord.Admin.exe --repair-containers` convertit automatiquement toute entrée `0x00120000` existante en `0xFFFF0012` lors de la mise à jour.
+
 ## 2.3.1 — 2026-12-14
 
 ### Correctifs

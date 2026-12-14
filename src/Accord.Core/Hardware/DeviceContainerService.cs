@@ -20,9 +20,11 @@ public static class DeviceContainerService
 {
     private const string ContainersBase = @"SYSTEM\CurrentControlSet\Control\DeviceContainers";
     private const string EnumBase = @"SYSTEM\CurrentControlSet\Enum";
-    private const uint DevPropTypeStringRegType = 0x00120000; // DEVPROP_TYPE_STRING (18 << 16) in PnP Properties store
+    private const uint DevPropTypeStringRegType = 0xFFFF0012; // 0xFFFF0000 | DEVPROP_TYPE_STRING (0x12) in Windows PnP Properties store
+    private const uint LegacyBadPropType = 0x00120000;
     private const uint RegSzType = 1;
     private const uint RegOptionBackupRestore = 0x00000004;
+    private const uint KeyQueryValue = 0x0001;
     private const uint KeyWrite = 0x20006;
     private const uint KeySetValue = 0x0002;
     private const uint KeyCreateSubKey = 0x0004;
@@ -192,6 +194,59 @@ public static class DeviceContainerService
         }
 
         BroadcastDeviceChange();
+    }
+
+    /// <summary>
+    /// Repairs any DeviceContainer FriendlyName property previously written with type 0x00120000
+    /// by converting it in-place to the valid Windows PnP property type 0xFFFF0012.
+    /// </summary>
+    public static int RepairContainerPropertyTypes()
+    {
+        EnsureAdminAndPrivileges();
+        int repaired = 0;
+
+        using RegistryKey? root = Registry.LocalMachine.OpenSubKey(ContainersBase);
+        if (root is null) return 0;
+
+        foreach (string cid in root.GetSubKeyNames())
+        {
+            string leafPath = $@"{ContainersBase}\{cid}\Properties\{{656a3bb3-ecc0-43fd-8477-2ae0a58a0828}}\3000";
+            int openErr = RegCreateKeyExW(HKeyLocalMachine, leafPath, 0, null, RegOptionBackupRestore, KeyQueryValue | KeySetValue, IntPtr.Zero, out IntPtr hLeaf, out uint disp);
+            if (openErr != 0) continue;
+
+            try
+            {
+                if (disp == 1 /* REG_CREATED_NEW_KEY */)
+                {
+                    // Don't leave empty keys on untouched containers
+                    RegCloseKey(hLeaf);
+                    hLeaf = IntPtr.Zero;
+                    DeleteContainerFriendlyNameProperty(cid);
+                    continue;
+                }
+
+                uint cb = 0;
+                int q1 = RegQueryValueExW(hLeaf, string.Empty, IntPtr.Zero, out uint type, null, ref cb);
+                if (q1 == 0 && type == LegacyBadPropType && cb > 0 && cb <= 4096)
+                {
+                    byte[] data = new byte[cb];
+                    if (RegQueryValueExW(hLeaf, string.Empty, IntPtr.Zero, out _, data, ref cb) == 0)
+                    {
+                        if (RegSetValueExW(hLeaf, string.Empty, 0, DevPropTypeStringRegType, data, cb) == 0)
+                        {
+                            repaired++;
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                if (hLeaf != IntPtr.Zero) RegCloseKey(hLeaf);
+            }
+        }
+
+        if (repaired > 0) BroadcastDeviceChange();
+        return repaired;
     }
 
     public static List<HardwareDeviceBackup> LoadBackups()
@@ -493,6 +548,9 @@ public static class DeviceContainerService
         IntPtr lpSecurityAttributes,
         out IntPtr phkResult,
         out uint lpdwDisposition);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern int RegQueryValueExW(IntPtr hKey, string lpValueName, IntPtr reserved, out uint lpType, byte[]? lpData, ref uint lpcbData);
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
     private static extern int RegSetValueExW(IntPtr hKey, string lpValueName, uint reserved, uint dwType, byte[] lpData, uint cbData);

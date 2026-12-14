@@ -1,5 +1,5 @@
 #define AppName "Accord"
-#define AppVersion "2.3.1"
+#define AppVersion "2.3.2"
 #define AppPublisher "Accord"
 #define AppExeName "Accord.exe"
 #define PublishDir "..\publish"
@@ -149,11 +149,13 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   OldLegacyLnk: String;
+  ResultCode: Integer;
 begin
   if CurStep = ssPostInstall then
   begin
     UpdateSystemPath(ExpandConstant('{app}'), WizardIsTaskSelected('addtopath'));
     MigrateExistingBootRestoreTask;
+    Exec(ExpandConstant('{app}\Accord.Admin.exe'), '--repair-containers', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     OldLegacyLnk := ExpandConstant('{userstartup}\AudioRename Bascule.lnk');
     if FileExists(OldLegacyLnk) then
       DeleteFile(OldLegacyLnk);

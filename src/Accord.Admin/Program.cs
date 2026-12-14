@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Accord.Core;
 using Accord.Core.Audio;
+using Accord.Core.Hardware;
 using Accord.Core.Ipc;
 using Microsoft.Win32.SafeHandles;
 
@@ -18,6 +19,7 @@ internal static class Program
         string? dataDir = null;
         int parentPid = 0;
         bool restoreBoot = false;
+        bool repairContainers = false;
         bool testOnly = false;
         bool mmsysOnly = false;
         string flow = string.Empty;
@@ -32,6 +34,7 @@ internal static class Program
             else if (Eq(a, "--data-dir") && i + 1 < args.Length) dataDir = args[++i];
             else if (Eq(a, "--parent-pid") && i + 1 < args.Length) int.TryParse(args[++i], out parentPid);
             else if (Eq(a, "--restore-boot")) restoreBoot = true;
+            else if (Eq(a, "--repair-containers")) repairContainers = true;
             else if (Eq(a, "--test-only") || Eq(a, "-TestOnly")) testOnly = true;
             else if (Eq(a, "--mmsys-only")) mmsysOnly = true;
             else if (Eq(a, "--flow") && i + 1 < args.Length) flow = args[++i];
@@ -60,6 +63,19 @@ internal static class Program
             {
                 AppPaths.AppendLog(AppPaths.AutoRestoreLogPath, "MMSYS-ERROR: " + ex.Message);
                 return 2;
+            }
+        }
+
+        if (repairContainers)
+        {
+            try
+            {
+                DeviceContainerService.RepairContainerPropertyTypes();
+                return 0;
+            }
+            catch
+            {
+                return 1;
             }
         }
 
