@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.1 — 2026-12-14
+
+### Correctifs
+- **Renommage des conteneurs matériels protégés `SYSTEM`** (`DeviceContainerService`) : utilisation de `RegCreateKeyExW` avec `REG_OPTION_BACKUP_RESTORE` (`SeBackupPrivilege` + `SeRestorePrivilege`) au lieu d'une ouverture `ReadPermissions` standard, corrigeant l'erreur `Requested registry access is not allowed` sur `DeviceContainers\...\Properties`.
+- **Reprise automatique de la surveillance après mise à jour** : si **Bascule automatique** est activée mais `Accord.Watcher.exe` a été arrêté par l'installateur lors d'une mise à jour, Accord le relance automatiquement au démarrage.
+
 ## 2.3.0 — 2026-12-14
 
 ### Nouveautés

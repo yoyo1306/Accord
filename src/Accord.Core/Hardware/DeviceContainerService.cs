@@ -1,8 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Security.AccessControl;
-using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using Accord.Core.Audio;
@@ -15,13 +13,21 @@ namespace Accord.Core.Hardware;
 /// Lists and renames Windows Device Containers (the exact hardware devices shown in
 /// "Périphériques et imprimantes" and Windows 11 Settings -> Bluetooth & devices:
 /// keyboards, monitors, Xbox controllers, mice, USB card readers, hubs, etc.).
+/// Uses SeBackupPrivilege + SeRestorePrivilege + REG_OPTION_BACKUP_RESTORE to write
+/// SYSTEM-protected PnP DeviceContainers\Properties cleanly without altering ACLs/SDDL.
 /// </summary>
 public static class DeviceContainerService
 {
     private const string ContainersBase = @"SYSTEM\CurrentControlSet\Control\DeviceContainers";
     private const string EnumBase = @"SYSTEM\CurrentControlSet\Enum";
-    private const string FriendlyNamePropSubPath = @"Properties\{656a3bb3-ecc0-43fd-8477-2ae0a58a0828}\3000";
     private const uint DevPropTypeStringRegType = 0x00120000; // DEVPROP_TYPE_STRING (18 << 16) in PnP Properties store
+    private const uint RegSzType = 1;
+    private const uint RegOptionBackupRestore = 0x00000004;
+    private const uint KeyWrite = 0x20006;
+    private const uint KeySetValue = 0x0002;
+    private const uint KeyCreateSubKey = 0x0004;
+    private const uint DeleteAccess = 0x00010000;
+    private static readonly IntPtr HKeyLocalMachine = unchecked((IntPtr)0x80000002);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -79,7 +85,6 @@ public static class DeviceContainerService
                     else if (pid == 70 && prop.Type == 17) isLocalMachine = Marshal.ReadByte(prop.Buffer) != 0;
                 }
 
-                // Exclude the PC itself and virtual/network printers
                 if (isLocalMachine) continue;
                 if (category.StartsWith("PrintFax", StringComparison.OrdinalIgnoreCase)) continue;
 
@@ -89,7 +94,7 @@ public static class DeviceContainerService
                 {
                     display = ReadPrimaryEnumDisplayName(members);
                 }
-                display = display.Trim();
+                display = CleanIndirectString(display);
                 if (string.IsNullOrWhiteSpace(display)) continue;
 
                 result.Add(new HardwareDevice
@@ -148,7 +153,7 @@ public static class DeviceContainerService
         EnsureAdminAndPrivileges();
         string trimmed = newName.Trim();
 
-        // 1. Set DEVPKEY_DeviceContainer_FriendlyName on the container so "Périphériques et imprimantes" & Windows 11 Settings update
+        // 1. Set DEVPKEY_DeviceContainer_FriendlyName via REG_OPTION_BACKUP_RESTORE (works cleanly on SYSTEM-only keys)
         WriteContainerFriendlyNameProperty(containerId, trimmed);
 
         // 2. Also update FriendlyName on primary non-audio Enum devnode(s) (e.g. DISPLAY\..., BTHLE\DEV_..., USB\...)
@@ -171,7 +176,6 @@ public static class DeviceContainerService
         }
         else
         {
-            // Apply SavedDisplayName or remove override if restoring to original un-overridden state
             DeleteContainerFriendlyNameProperty(backup.ContainerId);
         }
 
@@ -279,7 +283,6 @@ public static class DeviceContainerService
         var list = new List<string>();
         foreach (string inst in members)
         {
-            // Never overwrite MMDEVAPI audio endpoints or generic HID sub-interfaces from here
             if (inst.StartsWith(@"SWD\MMDEVAPI\", StringComparison.OrdinalIgnoreCase)) continue;
             if (inst.StartsWith(@"SWD\DRIVERENUM\", StringComparison.OrdinalIgnoreCase)) continue;
 
@@ -296,133 +299,104 @@ public static class DeviceContainerService
 
     private static void WriteContainerFriendlyNameProperty(string containerId, string value)
     {
-        string propsRoot = $@"{ContainersBase}\{containerId}\Properties";
-        string propGuidPath = $@"{propsRoot}\{{656a3bb3-ecc0-43fd-8477-2ae0a58a0828}}";
-        string propLeafPath = $@"{propGuidPath}\3000";
+        // Create/open each segment with REG_OPTION_BACKUP_RESTORE (requires SeBackupPrivilege + SeRestorePrivilege)
+        string propsPath = $@"{ContainersBase}\{containerId}\Properties";
+        string guidPath = $@"{propsPath}\{{656a3bb3-ecc0-43fd-8477-2ae0a58a0828}}";
+        string leafPath = $@"{guidPath}\3000";
 
-        WithProtectedRegistryAccess(propsRoot, () =>
+        IntPtr hProps = OpenOrCreateWithBackupRestore(HKeyLocalMachine, propsPath, KeyCreateSubKey | KeySetValue);
+        try
         {
-            using (RegistryKey? k1 = Registry.LocalMachine.CreateSubKey(propGuidPath, writable: true)) { }
-            using (RegistryKey? k2 = Registry.LocalMachine.CreateSubKey(propLeafPath, writable: true)) { }
-
-            byte[] utf16 = Encoding.Unicode.GetBytes(value + "\0");
-            int openErr = RegOpenKeyExW(HKeyLocalMachine, propLeafPath, 0, KEY_SET_VALUE, out IntPtr hKey);
-            if (openErr != 0) throw new Win32Exception(openErr);
+            IntPtr hGuid = OpenOrCreateWithBackupRestore(hProps, "{656a3bb3-ecc0-43fd-8477-2ae0a58a0828}", KeyCreateSubKey | KeySetValue);
             try
             {
-                int setErr = RegSetValueExW(hKey, string.Empty, 0, DevPropTypeStringRegType, utf16, (uint)utf16.Length);
-                if (setErr != 0) throw new Win32Exception(setErr);
+                IntPtr hLeaf = OpenOrCreateWithBackupRestore(hGuid, "3000", KeySetValue);
+                try
+                {
+                    byte[] utf16 = Encoding.Unicode.GetBytes(value + "\0");
+                    int err = RegSetValueExW(hLeaf, string.Empty, 0, DevPropTypeStringRegType, utf16, (uint)utf16.Length);
+                    if (err != 0) throw new Win32Exception(err);
+                }
+                finally
+                {
+                    RegCloseKey(hLeaf);
+                }
             }
             finally
             {
-                RegCloseKey(hKey);
+                RegCloseKey(hGuid);
             }
-        });
+        }
+        finally
+        {
+            RegCloseKey(hProps);
+        }
     }
 
     private static void DeleteContainerFriendlyNameProperty(string containerId)
     {
-        string propsRoot = $@"{ContainersBase}\{containerId}\Properties";
-        string propGuidPath = $@"{propsRoot}\{{656a3bb3-ecc0-43fd-8477-2ae0a58a0828}}";
-
-        WithProtectedRegistryAccess(propsRoot, () =>
+        string guidPath = $@"{ContainersBase}\{containerId}\Properties\{{656a3bb3-ecc0-43fd-8477-2ae0a58a0828}}";
+        int openErr = RegCreateKeyExW(HKeyLocalMachine, guidPath, 0, null, RegOptionBackupRestore, KeyWrite | DeleteAccess, IntPtr.Zero, out IntPtr hGuid, out _);
+        if (openErr != 0) return;
+        try
         {
-            using RegistryKey? guidKey = Registry.LocalMachine.OpenSubKey(propGuidPath, writable: true);
-            guidKey?.DeleteSubKeyTree("3000", throwOnMissingSubKey: false);
-        });
+            RegDeleteTreeW(hGuid, "3000");
+        }
+        finally
+        {
+            RegCloseKey(hGuid);
+        }
     }
 
     private static void TryWriteEnumFriendlyName(string instanceId, string value)
     {
         string subPath = $@"{EnumBase}\{instanceId}";
+        int err = RegCreateKeyExW(HKeyLocalMachine, subPath, 0, null, RegOptionBackupRestore, KeySetValue, IntPtr.Zero, out IntPtr hKey, out _);
+        if (err != 0) return;
         try
         {
-            using RegistryKey? k = Registry.LocalMachine.OpenSubKey(subPath, writable: true);
-            k?.SetValue("FriendlyName", value, RegistryValueKind.String);
+            byte[] utf16 = Encoding.Unicode.GetBytes(value + "\0");
+            RegSetValueExW(hKey, "FriendlyName", 0, RegSzType, utf16, (uint)utf16.Length);
         }
-        catch (UnauthorizedAccessException)
+        finally
         {
-            WithProtectedRegistryAccess(subPath, () =>
-            {
-                using RegistryKey? k = Registry.LocalMachine.OpenSubKey(subPath, writable: true);
-                k?.SetValue("FriendlyName", value, RegistryValueKind.String);
-            });
+            RegCloseKey(hKey);
         }
-        catch { }
     }
 
     private static void TryDeleteEnumFriendlyName(string instanceId)
     {
         string subPath = $@"{EnumBase}\{instanceId}";
+        int err = RegCreateKeyExW(HKeyLocalMachine, subPath, 0, null, RegOptionBackupRestore, KeySetValue, IntPtr.Zero, out IntPtr hKey, out _);
+        if (err != 0) return;
         try
         {
-            using RegistryKey? k = Registry.LocalMachine.OpenSubKey(subPath, writable: true);
-            k?.DeleteValue("FriendlyName", throwOnMissingValue: false);
-        }
-        catch (UnauthorizedAccessException)
-        {
-            WithProtectedRegistryAccess(subPath, () =>
-            {
-                using RegistryKey? k = Registry.LocalMachine.OpenSubKey(subPath, writable: true);
-                k?.DeleteValue("FriendlyName", throwOnMissingValue: false);
-            });
-        }
-        catch { }
-    }
-
-    private static void WithProtectedRegistryAccess(string subKeyPath, Action action)
-    {
-        const AccessControlSections AllSections =
-            AccessControlSections.Owner | AccessControlSections.Group | AccessControlSections.Access;
-        var adminSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
-
-        string originalSddl;
-        using (RegistryKey? key = Registry.LocalMachine.OpenSubKey(
-            subKeyPath,
-            RegistryKeyPermissionCheck.ReadWriteSubTree,
-            RegistryRights.TakeOwnership | RegistryRights.ReadPermissions))
-        {
-            if (key is null) throw new InvalidOperationException("Clé registre introuvable : " + subKeyPath);
-            RegistrySecurity sec = key.GetAccessControl(AllSections);
-            originalSddl = sec.GetSecurityDescriptorSddlForm(AllSections);
-            sec.SetOwner(adminSid);
-            key.SetAccessControl(sec);
-        }
-
-        try
-        {
-            using (RegistryKey? key = Registry.LocalMachine.OpenSubKey(
-                subKeyPath,
-                RegistryKeyPermissionCheck.ReadWriteSubTree,
-                RegistryRights.ChangePermissions | RegistryRights.ReadPermissions))
-            {
-                if (key is null) throw new InvalidOperationException("Impossible de modifier les permissions : " + subKeyPath);
-                RegistrySecurity sec = key.GetAccessControl(AccessControlSections.Access);
-                var rule = new RegistryAccessRule(
-                    adminSid,
-                    RegistryRights.FullControl,
-                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-                    PropagationFlags.None,
-                    AccessControlType.Allow);
-                sec.AddAccessRule(rule);
-                key.SetAccessControl(sec);
-            }
-
-            action();
+            RegDeleteValueW(hKey, "FriendlyName");
         }
         finally
         {
-            using RegistryKey? key = Registry.LocalMachine.OpenSubKey(
-                subKeyPath,
-                RegistryKeyPermissionCheck.ReadWriteSubTree,
-                RegistryRights.ChangePermissions | RegistryRights.ReadPermissions | RegistryRights.TakeOwnership);
-            if (key is not null)
-            {
-                RegistrySecurity restore = key.GetAccessControl(AllSections);
-                restore.SetSecurityDescriptorSddlForm(originalSddl, AllSections);
-                key.SetAccessControl(restore);
-            }
+            RegCloseKey(hKey);
         }
+    }
+
+    private static IntPtr OpenOrCreateWithBackupRestore(IntPtr parentKey, string subKey, uint access)
+    {
+        int err = RegCreateKeyExW(
+            parentKey,
+            subKey,
+            0,
+            null,
+            RegOptionBackupRestore,
+            access,
+            IntPtr.Zero,
+            out IntPtr hKey,
+            out _);
+
+        if (err != 0)
+        {
+            throw new Win32Exception(err, $"Impossible d'ouvrir {subKey} (code {err}).");
+        }
+        return hKey;
     }
 
     private static void EnsureAdminAndPrivileges()
@@ -463,9 +437,6 @@ public static class DeviceContainerService
         }
         catch { }
     }
-
-    private static readonly IntPtr HKeyLocalMachine = unchecked((IntPtr)0x80000002);
-    private const uint KEY_SET_VALUE = 0x0002;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct DEVPROPKEY { public Guid FmtId; public uint Pid; }
@@ -512,12 +483,27 @@ public static class DeviceContainerService
     private static extern void DevFreeObjects(uint cObjectCount, IntPtr pObjects);
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
-    private static extern int RegOpenKeyExW(IntPtr hKey, string subKey, uint options, uint samDesired, out IntPtr phkResult);
+    private static extern int RegCreateKeyExW(
+        IntPtr hKey,
+        string lpSubKey,
+        uint reserved,
+        string? lpClass,
+        uint dwOptions,
+        uint samDesired,
+        IntPtr lpSecurityAttributes,
+        out IntPtr phkResult,
+        out uint lpdwDisposition);
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
     private static extern int RegSetValueExW(IntPtr hKey, string lpValueName, uint reserved, uint dwType, byte[] lpData, uint cbData);
 
-    [DllImport("advapi32.dll")]
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern int RegDeleteValueW(IntPtr hKey, string lpValueName);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern int RegDeleteTreeW(IntPtr hKey, string? lpSubKey);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
     private static extern int RegCloseKey(IntPtr hKey);
 
     [DllImport("advapi32.dll", SetLastError = true)]

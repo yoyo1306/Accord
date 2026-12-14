@@ -134,6 +134,10 @@ public sealed partial class MainWindow : Window
             bool autoSwitchOn = StartupManager.IsAutoSwitchEnabled();
             BannerAutoSwitchToggle.IsOn = autoSwitchOn;
             OptionsAutoSwitchToggle.IsOn = autoSwitchOn;
+            if (autoSwitchOn && !StartupManager.IsWatcherRunning())
+            {
+                try { StartupManager.StartWatcher(); } catch { }
+            }
 
             bool bootRestoreOn = ScheduledTaskManager.IsBootRestoreEnabled();
             BootRestoreToggle.IsOn = bootRestoreOn;
