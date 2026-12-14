@@ -38,4 +38,8 @@ public sealed class HardwareDeviceBackup
     public bool HadContainerFriendlyName { get; set; }
     public string OriginalContainerFriendlyName { get; set; } = string.Empty;
     public Dictionary<string, string?> OriginalEnumFriendlyNames { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public string BluetoothMac { get; set; } = string.Empty;
+    public string OriginalBthName { get; set; } = string.Empty;
+    public string OriginalBthFriendlyName { get; set; } = string.Empty;
+    public string OriginalBthLeName { get; set; } = string.Empty;
 }

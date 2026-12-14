@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.3 — 2026-12-14
+
+### Correctifs
+- **Renommage complet des périphériques Bluetooth / Bluetooth LE** (`Xbox Wireless Controller`, `Libz`, etc.) : mise à jour de `Name`, `FriendlyName` et `LEName` (`REG_BINARY` UTF-8) sous `HKLM\SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\Devices\<MAC>` (avec sauvegarde/restauration), pour que le nouveau nom s'affiche aussi dans le volet **Bluetooth** de Windows 11 et dans **Périphériques et imprimantes**.
+- Synchronisation automatique des appareils Bluetooth déjà renommés lors de l'installation de la mise à jour (`--repair-containers`).
+
 ## 2.3.2 — 2026-12-14
 
 ### Correctifs

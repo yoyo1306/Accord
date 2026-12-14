@@ -20,9 +20,11 @@ public static class DeviceContainerService
 {
     private const string ContainersBase = @"SYSTEM\CurrentControlSet\Control\DeviceContainers";
     private const string EnumBase = @"SYSTEM\CurrentControlSet\Enum";
+    private const string BthDevicesBase = @"SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\Devices";
     private const uint DevPropTypeStringRegType = 0xFFFF0012; // 0xFFFF0000 | DEVPROP_TYPE_STRING (0x12) in Windows PnP Properties store
     private const uint LegacyBadPropType = 0x00120000;
     private const uint RegSzType = 1;
+    private const uint RegBinaryType = 3;
     private const uint RegOptionBackupRestore = 0x00000004;
     private const uint KeyQueryValue = 0x0001;
     private const uint KeyWrite = 0x20006;
@@ -144,6 +146,19 @@ public static class DeviceContainerService
             backup.OriginalEnumFriendlyNames[inst] = key.GetValue("FriendlyName") as string;
         }
 
+        string? mac = ExtractBluetoothMac(device.MemberInstanceIds);
+        if (!string.IsNullOrEmpty(mac))
+        {
+            backup.BluetoothMac = mac;
+            using RegistryKey? bth = Registry.LocalMachine.OpenSubKey($@"{BthDevicesBase}\{mac}");
+            if (bth is not null)
+            {
+                backup.OriginalBthName = ReadBthUtf8(bth.GetValue("Name") as byte[]);
+                backup.OriginalBthFriendlyName = ReadBthUtf8(bth.GetValue("FriendlyName") as byte[]);
+                backup.OriginalBthLeName = ReadBthUtf8(bth.GetValue("LEName") as byte[]);
+            }
+        }
+
         return backup;
     }
 
@@ -163,6 +178,13 @@ public static class DeviceContainerService
         foreach (string inst in SelectEditableMemberInstances(members))
         {
             TryWriteEnumFriendlyName(inst, trimmed);
+        }
+
+        // 3. For Bluetooth / Bluetooth LE devices, also update BTHPORT\Parameters\Devices\<MAC> (Name, FriendlyName, LEName)
+        string? mac = ExtractBluetoothMac(members);
+        if (!string.IsNullOrEmpty(mac))
+        {
+            TryWriteBthPortNames(mac, trimmed, trimmed, trimmed);
         }
 
         BroadcastDeviceChange();
@@ -191,6 +213,15 @@ public static class DeviceContainerService
             {
                 TryWriteEnumFriendlyName(kv.Key, kv.Value);
             }
+        }
+
+        if (!string.IsNullOrEmpty(backup.BluetoothMac))
+        {
+            TryWriteBthPortNames(
+                backup.BluetoothMac,
+                backup.OriginalBthName,
+                backup.OriginalBthFriendlyName,
+                backup.OriginalBthLeName);
         }
 
         BroadcastDeviceChange();
@@ -247,6 +278,84 @@ public static class DeviceContainerService
 
         if (repaired > 0) BroadcastDeviceChange();
         return repaired;
+    }
+
+    /// <summary>
+    /// Syncs any already-renamed Bluetooth container FriendlyName into BTHPORT\Parameters\Devices\<MAC>
+    /// so Windows 11 Bluetooth Quick Settings and Périphériques et imprimantes show the custom name.
+    /// </summary>
+    public static void SyncRenamedBluetoothDevices()
+    {
+        EnsureAdminAndPrivileges();
+        foreach (HardwareDevice dev in LoadAllDevices())
+        {
+            if (string.IsNullOrWhiteSpace(dev.ContainerFriendlyName)) continue;
+            string? mac = ExtractBluetoothMac(dev.MemberInstanceIds);
+            if (!string.IsNullOrEmpty(mac))
+            {
+                TryWriteBthPortNames(mac, dev.ContainerFriendlyName, dev.ContainerFriendlyName, dev.ContainerFriendlyName);
+            }
+        }
+        BroadcastDeviceChange();
+    }
+
+    private static string? ExtractBluetoothMac(List<string> members)
+    {
+        foreach (string inst in members)
+        {
+            int idx = inst.IndexOf("DEV_", StringComparison.OrdinalIgnoreCase);
+            if (idx < 0) continue;
+            if (!inst.StartsWith(@"BTHLE\", StringComparison.OrdinalIgnoreCase) &&
+                !inst.StartsWith(@"BTHENUM\", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            int start = idx + 4;
+            if (start + 12 > inst.Length) continue;
+            string candidate = inst.Substring(start, 12);
+            if (candidate.All(Uri.IsHexDigit))
+            {
+                return candidate.ToLowerInvariant();
+            }
+        }
+        return null;
+    }
+
+    private static string ReadBthUtf8(byte[]? bytes)
+    {
+        if (bytes is null || bytes.Length == 0) return string.Empty;
+        return Encoding.UTF8.GetString(bytes).TrimEnd('\0');
+    }
+
+    private static void TryWriteBthPortNames(string mac, string name, string friendlyName, string leName)
+    {
+        string subPath = $@"{BthDevicesBase}\{mac}";
+        int err = RegCreateKeyExW(HKeyLocalMachine, subPath, 0, null, RegOptionBackupRestore, KeyQueryValue | KeySetValue, IntPtr.Zero, out IntPtr hKey, out _);
+        if (err != 0) return;
+
+        try
+        {
+            if (!string.IsNullOrEmpty(name))
+            {
+                byte[] b = Encoding.UTF8.GetBytes(name + "\0");
+                RegSetValueExW(hKey, "Name", 0, RegBinaryType, b, (uint)b.Length);
+            }
+
+            byte[] fb = Encoding.UTF8.GetBytes((friendlyName ?? string.Empty) + "\0");
+            RegSetValueExW(hKey, "FriendlyName", 0, RegBinaryType, fb, (uint)fb.Length);
+
+            // Only update LEName if it already exists on this Bluetooth LE device
+            uint cb = 0;
+            if (!string.IsNullOrEmpty(leName) &&
+                RegQueryValueExW(hKey, "LEName", IntPtr.Zero, out _, null, ref cb) == 0)
+            {
+                byte[] lb = Encoding.UTF8.GetBytes(leName + "\0");
+                RegSetValueExW(hKey, "LEName", 0, RegBinaryType, lb, (uint)lb.Length);
+            }
+        }
+        finally
+        {
+            RegCloseKey(hKey);
+        }
     }
 
     public static List<HardwareDeviceBackup> LoadBackups()

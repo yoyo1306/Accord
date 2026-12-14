@@ -1,5 +1,5 @@
 #define AppName "Accord"
-#define AppVersion "2.3.2"
+#define AppVersion "2.3.3"
 #define AppPublisher "Accord"
 #define AppExeName "Accord.exe"
 #define PublishDir "..\publish"

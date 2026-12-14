@@ -71,6 +71,7 @@ internal static class Program
             try
             {
                 DeviceContainerService.RepairContainerPropertyTypes();
+                DeviceContainerService.SyncRenamedBluetoothDevices();
                 return 0;
             }
             catch
