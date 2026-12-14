@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.RegularExpressions;
 using Accord.Core.Audio;
 using Accord.Core.Hardware;
@@ -6,166 +7,178 @@ using Accord.Core.Storage;
 
 namespace Accord.Core.Switching;
 
-public sealed class HeadsetPresence
+public sealed class EvaluatedProfile
 {
-    public bool PixelOn { get; init; }
-    public bool RazerOn { get; init; }
-    public bool QuestOn { get; init; }
-    public RazerHeadsetState RazerRawState { get; init; }
+    public required SwitcherProfile Profile { get; init; }
+    public bool IsConnected { get; init; }
+    public bool IsFallback => string.Equals(Profile.DetectionMode, "Fallback", StringComparison.OrdinalIgnoreCase);
+    public string StatusText { get; init; } = string.Empty;
+    public LiveAudioEndpoint? Playback { get; init; }
+    public LiveAudioEndpoint? Recording { get; init; }
+}
 
-    public LiveAudioEndpoint? PixelPlay { get; init; }
-    public LiveAudioEndpoint? PixelRec { get; init; }
-    public LiveAudioEndpoint? RazerPlay { get; init; }
-    public LiveAudioEndpoint? RazerRec { get; init; }
-    public LiveAudioEndpoint? QuestPlay { get; init; }
-    public LiveAudioEndpoint? QuestRec { get; init; }
-    public LiveAudioEndpoint? Screen { get; init; }
+public sealed class SwitcherEvaluation
+{
+    public List<EvaluatedProfile> Profiles { get; } = new();
+
+    public EvaluatedProfile? FindByIdOrName(string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return null;
+        return Profiles.FirstOrDefault(p =>
+            string.Equals(p.Profile.Id, key, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(p.Profile.Name, key, StringComparison.OrdinalIgnoreCase));
+    }
 }
 
 /// <summary>
-/// Shared audio profile switcher and continuous mmsys.cpl name repair engine.
-/// Honors custom profile overrides from AppSettings while falling back seamlessly
-/// to Accord.backup.txt and automatic Pixel Buds / Razer BlackShark / Philips Evnia detection.
+/// Dynamic, priority-ordered audio profile switcher and continuous mmsys.cpl name repair engine.
+/// Supports user-defined profiles with AudioEndpoint, Bluetooth, Process, RazerHid, and Fallback detection.
 /// </summary>
 public sealed class AudioSwitcherEngine
 {
     private readonly Dictionary<string, DateTime> _nameRepairCooldown = new(StringComparer.OrdinalIgnoreCase);
 
-    public HeadsetPresence EvaluatePresence(AppSettings? settings = null, List<DeviceBackup>? backups = null)
+    public SwitcherEvaluation Evaluate(AppSettings? settings = null, List<DeviceBackup>? backups = null)
     {
         settings ??= SettingsStore.Load();
         backups ??= BackupStore.Load();
 
         List<LiveAudioEndpoint> devices = AudioCoreCom.ListActiveEndpoints();
-        RoleBackups roles = ExtractRoleBackups(backups);
-        ProfileTargets targets = settings.Profiles ?? new ProfileTargets();
+        var evaluation = new SwitcherEvaluation();
 
-        LiveAudioEndpoint? pixelPlay = ResolveEndpoint(
-            devices, "Playback", targets.PixelPlaybackId, roles.PixelPlay,
-            ["*Pixel Buds*"], ["*Hands-Free*"]);
+        RazerHeadsetState? cachedRazerState = null;
 
-        LiveAudioEndpoint? pixelRec = ResolveEndpoint(
-            devices, "Recording", targets.PixelRecordingId, roles.PixelRec,
-            ["*Pixel Buds*"], ["*Hands-Free*"])
-            ?? ResolveEndpoint(devices, "Recording", targets.PixelRecordingId, roles.PixelRec, ["*Pixel Buds*"], null);
-
-        LiveAudioEndpoint? razerPlay = ResolveEndpoint(
-            devices, "Playback", targets.RazerPlaybackId, roles.RazerPlay,
-            ["*BlackShark*"], ["*Chat*", "*Hands-Free*"]);
-
-        LiveAudioEndpoint? razerRec = ResolveEndpoint(
-            devices, "Recording", targets.RazerRecordingId, roles.RazerRec,
-            ["*BlackShark*"], null);
-
-        LiveAudioEndpoint? questPlay = ResolveEndpoint(
-            devices, "Playback", targets.QuestPlaybackId, roles.QuestPlay,
-            ["*Oculus Virtual Audio*"], ["*Hands-Free*"])
-            ?? FindLive(devices, "Playback", ["*Quest*"], ["*Hands-Free*"]);
-
-        LiveAudioEndpoint? questRec = ResolveEndpoint(
-            devices, "Recording", targets.QuestRecordingId, roles.QuestRec,
-            ["*Oculus Virtual Audio*"], null)
-            ?? FindLive(devices, "Recording", ["*Quest*"], null);
-
-        LiveAudioEndpoint? screen = ResolveEndpoint(
-            devices, "Playback", targets.ScreenPlaybackId, roles.Screen,
-            ["*Evnia*"], null)
-            ?? FindLive(devices, "Playback", ["*Philips*"], null);
-
-        RazerHeadsetState razerRaw = razerPlay is not null
-            ? RazerDongle.GetWirelessState()
-            : RazerHeadsetState.Disconnected;
-
-        bool pixelOn = pixelPlay is not null && BluetoothDetector.IsDeviceConnected("Pixel Buds");
-        bool razerOn = razerPlay is not null && razerRaw == RazerHeadsetState.Connected;
-        bool questOn = questPlay is not null && OculusDetector.IsQuestLinkActive();
-
-        return new HeadsetPresence
+        foreach (SwitcherProfile profile in settings.SwitcherProfiles)
         {
-            PixelOn = pixelOn,
-            RazerOn = razerOn,
-            QuestOn = questOn,
-            RazerRawState = razerRaw,
-            PixelPlay = pixelPlay,
-            PixelRec = pixelRec,
-            RazerPlay = razerPlay,
-            RazerRec = razerRec,
-            QuestPlay = questPlay,
-            QuestRec = questRec,
-            Screen = screen
-        };
+            if (!profile.Enabled) continue;
+
+            string[] playIncludes = SplitPatterns(profile.PlaybackPattern);
+            string[] playExcludes = SplitPatterns(profile.PlaybackExclude);
+            string[] recIncludes = SplitPatterns(profile.RecordingPattern);
+
+            DeviceBackup? playBackup = FindMatchingBackup(backups, "Render", playIncludes, playExcludes);
+            DeviceBackup? recBackup = FindMatchingBackup(backups, "Capture", recIncludes, null);
+
+            LiveAudioEndpoint? play = ResolveEndpoint(
+                devices, "Playback", profile.PlaybackEndpointId, playBackup, playIncludes, playExcludes);
+
+            LiveAudioEndpoint? rec = null;
+            if (!string.IsNullOrWhiteSpace(profile.RecordingEndpointId) || recIncludes.Length > 0)
+            {
+                rec = ResolveEndpoint(devices, "Recording", profile.RecordingEndpointId, recBackup, recIncludes, ["*Hands-Free*"])
+                      ?? ResolveEndpoint(devices, "Recording", profile.RecordingEndpointId, recBackup, recIncludes, null);
+            }
+
+            (bool connected, string statusText) = EvaluateConnection(profile, play, ref cachedRazerState);
+
+            evaluation.Profiles.Add(new EvaluatedProfile
+            {
+                Profile = profile,
+                IsConnected = connected,
+                StatusText = statusText,
+                Playback = play,
+                Recording = rec
+            });
+        }
+
+        return evaluation;
     }
 
-    public static string ResolveStartupProfile(HeadsetPresence presence)
+    private static (bool IsConnected, string StatusText) EvaluateConnection(
+        SwitcherProfile profile,
+        LiveAudioEndpoint? play,
+        ref RazerHeadsetState? cachedRazerState)
     {
-        if (presence.QuestOn) return "Quest";
-        if (presence.PixelOn) return "Pixel";
-        if (presence.RazerOn) return "Razer";
-        return "Screen";
+        string mode = profile.DetectionMode ?? "AudioEndpoint";
+
+        if (string.Equals(mode, "Fallback", StringComparison.OrdinalIgnoreCase))
+        {
+            return (false, play is not null ? "Disponible" : "Non trouvé");
+        }
+
+        if (play is null)
+        {
+            return (false, "Absent");
+        }
+
+        if (string.Equals(mode, "Bluetooth", StringComparison.OrdinalIgnoreCase))
+        {
+            string btMatch = !string.IsNullOrWhiteSpace(profile.DetectionValue) ? profile.DetectionValue : profile.Name;
+            bool btOn = BluetoothDetector.IsDeviceConnected(btMatch);
+            return (btOn, btOn ? "Connecté" : "Veille");
+        }
+
+        if (string.Equals(mode, "Process", StringComparison.OrdinalIgnoreCase))
+        {
+            bool running = IsProcessRunning(profile.DetectionValue);
+            return (running, running ? "Actif" : "Veille");
+        }
+
+        if (string.Equals(mode, "RazerHid", StringComparison.OrdinalIgnoreCase))
+        {
+            cachedRazerState ??= RazerDongle.GetWirelessState();
+            bool on = cachedRazerState == RazerHeadsetState.Connected;
+            string label = cachedRazerState switch
+            {
+                RazerHeadsetState.Connected => "Connecté (2,4 GHz)",
+                RazerHeadsetState.Disconnected => "Éteint",
+                _ => "Dongle occupé"
+            };
+            return (on, label);
+        }
+
+        // Default: "AudioEndpoint" — connected whenever the Windows playback endpoint is Active
+        return (true, "Actif");
     }
 
-    public bool ApplyProfile(string profileName, HeadsetPresence presence, Action<string>? log = null)
+    public static EvaluatedProfile? ResolvePriorityProfile(SwitcherEvaluation evaluation)
     {
-        if (string.Equals(profileName, "Quest", StringComparison.OrdinalIgnoreCase))
-        {
-            if (presence.QuestPlay is null) return false;
-            AudioCoreCom.SetDefaultAllRoles(presence.QuestPlay.Id);
-            if (presence.QuestRec is not null) AudioCoreCom.SetDefaultAllRoles(presence.QuestRec.Id);
-            log?.Invoke($"Profil Quest | sortie={presence.QuestPlay.Name} | micro={presence.QuestRec?.Name ?? "(aucun)"}");
-            return true;
-        }
+        // 1. First connected non-fallback profile in priority order
+        EvaluatedProfile? connected = evaluation.Profiles.FirstOrDefault(p =>
+            !p.IsFallback && p.IsConnected && p.Playback is not null);
+        if (connected is not null) return connected;
 
-        if (string.Equals(profileName, "Razer", StringComparison.OrdinalIgnoreCase))
-        {
-            if (presence.RazerPlay is null) return false;
-            AudioCoreCom.SetDefaultAllRoles(presence.RazerPlay.Id);
-            if (presence.RazerRec is not null) AudioCoreCom.SetDefaultAllRoles(presence.RazerRec.Id);
-            log?.Invoke($"Profil Razer | sortie={presence.RazerPlay.Name} | micro={presence.RazerRec?.Name ?? "(aucun)"}");
-            return true;
-        }
+        // 2. First available fallback profile
+        EvaluatedProfile? fallback = evaluation.Profiles.FirstOrDefault(p =>
+            p.IsFallback && p.Playback is not null);
+        if (fallback is not null) return fallback;
 
-        if (string.Equals(profileName, "Pixel", StringComparison.OrdinalIgnoreCase))
-        {
-            if (presence.PixelPlay is null) return false;
-            AudioCoreCom.SetDefaultAllRoles(presence.PixelPlay.Id);
-            if (presence.PixelRec is not null) AudioCoreCom.SetDefaultAllRoles(presence.PixelRec.Id);
-            log?.Invoke($"Profil Pixel | sortie={presence.PixelPlay.Name} | micro={presence.PixelRec?.Name ?? "(aucun)"}");
-            return true;
-        }
+        // 3. Any profile with an available playback endpoint
+        return evaluation.Profiles.FirstOrDefault(p => p.Playback is not null);
+    }
 
-        if (presence.Screen is null) return false;
-        AudioCoreCom.SetDefaultAllRoles(presence.Screen.Id);
-        log?.Invoke($"Profil Écran | sortie={presence.Screen.Name}");
+    public bool ApplyProfile(EvaluatedProfile? target, Action<string>? log = null)
+    {
+        if (target?.Playback is null) return false;
+
+        AudioCoreCom.SetDefaultAllRoles(target.Playback.Id);
+        if (target.Recording is not null)
+        {
+            AudioCoreCom.SetDefaultAllRoles(target.Recording.Id);
+            log?.Invoke($"Profil {target.Profile.Name} | sortie={target.Playback.Name} | micro={target.Recording.Name}");
+        }
+        else
+        {
+            log?.Invoke($"Profil {target.Profile.Name} | sortie={target.Playback.Name}");
+        }
         return true;
     }
 
-    public bool EnsureApplied(string profileName, HeadsetPresence presence, Action<string>? log = null)
+    public bool EnsureApplied(EvaluatedProfile? target, Action<string>? log = null)
     {
+        if (target?.Playback is null) return false;
+
         LiveAudioEndpoint? play = AudioCoreCom.GetDefaultEndpoint(0, 1);
         LiveAudioEndpoint? rec = AudioCoreCom.GetDefaultEndpoint(1, 1);
-        bool need = false;
 
-        if (string.Equals(profileName, "Quest", StringComparison.OrdinalIgnoreCase))
-        {
-            if (presence.QuestPlay is not null && !string.Equals(play?.Id, presence.QuestPlay.Id, StringComparison.OrdinalIgnoreCase)) need = true;
-            if (presence.QuestRec is not null && !string.Equals(rec?.Id, presence.QuestRec.Id, StringComparison.OrdinalIgnoreCase)) need = true;
-        }
-        else if (string.Equals(profileName, "Razer", StringComparison.OrdinalIgnoreCase))
-        {
-            if (presence.RazerPlay is not null && !string.Equals(play?.Id, presence.RazerPlay.Id, StringComparison.OrdinalIgnoreCase)) need = true;
-            if (presence.RazerRec is not null && !string.Equals(rec?.Id, presence.RazerRec.Id, StringComparison.OrdinalIgnoreCase)) need = true;
-        }
-        else if (string.Equals(profileName, "Pixel", StringComparison.OrdinalIgnoreCase))
-        {
-            if (presence.PixelPlay is not null && !string.Equals(play?.Id, presence.PixelPlay.Id, StringComparison.OrdinalIgnoreCase)) need = true;
-            if (presence.PixelRec is not null && !string.Equals(rec?.Id, presence.PixelRec.Id, StringComparison.OrdinalIgnoreCase)) need = true;
-        }
-        else if (presence.Screen is not null && !string.Equals(play?.Id, presence.Screen.Id, StringComparison.OrdinalIgnoreCase))
+        bool need = !string.Equals(play?.Id, target.Playback.Id, StringComparison.OrdinalIgnoreCase);
+        if (target.Recording is not null &&
+            !string.Equals(rec?.Id, target.Recording.Id, StringComparison.OrdinalIgnoreCase))
         {
             need = true;
         }
 
-        return need && ApplyProfile(profileName, presence, log);
+        return need && ApplyProfile(target, log);
     }
 
     public void RepairSavedNames(List<DeviceBackup>? backups = null, Action<string>? log = null)
@@ -179,7 +192,6 @@ public sealed class AudioSwitcherEngine
         bool backupSelfHealed = false;
         var handledEndpoints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        // Iterate newest-first so latest entry wins if legacy duplicates exist for the same Wave pin
         for (int i = backups.Count - 1; i >= 0; i--)
         {
             DeviceBackup rec = backups[i];
@@ -194,7 +206,6 @@ public sealed class AudioSwitcherEngine
             bool resolvedViaHardware = false;
             string? resolvedRawId = null;
 
-            // Fallback when Windows/NVIDIA regenerates the endpoint GUID (e.g. DisplayPort/HDMI wave08)
             if (live is null && (!string.IsNullOrEmpty(rec.Wave) || !string.IsNullOrEmpty(rec.Hw)))
             {
                 hwMap ??= AudioRegistryService.ReadActiveHardwareMap();
@@ -237,7 +248,6 @@ public sealed class AudioSwitcherEngine
 
             if (!handledEndpoints.Add(live.Id))
             {
-                // Remove stale duplicate backup that maps to the same live endpoint
                 backups.RemoveAt(i);
                 backupSelfHealed = true;
                 continue;
@@ -286,9 +296,10 @@ public sealed class AudioSwitcherEngine
     }
 
     public static WatcherStatus BuildStatus(
-        HeadsetPresence presence,
-        string activeProfile,
+        SwitcherEvaluation evaluation,
+        EvaluatedProfile? activeProfile,
         bool manualOverride,
+        string priorityMode,
         int watcherPid,
         string lastEvent)
     {
@@ -305,63 +316,80 @@ public sealed class AudioSwitcherEngine
         {
             UpdatedUtc = DateTime.UtcNow,
             WatcherPid = watcherPid,
-            ActiveProfile = activeProfile,
+            ActiveProfileId = activeProfile?.Profile.Id ?? string.Empty,
+            ActiveProfile = activeProfile?.Profile.Name ?? "Aucun",
             ManualOverride = manualOverride,
-            PixelConnected = presence.PixelOn,
-            RazerConnected = presence.RazerOn,
-            QuestConnected = presence.QuestOn,
-            RazerStateLabel = presence.RazerRawState switch
+            PriorityMode = priorityMode,
+            Profiles = evaluation.Profiles.Select(ep => new ProfileLiveState
             {
-                RazerHeadsetState.Connected => "Connecté (2,4 GHz)",
-                RazerHeadsetState.Disconnected => "Éteint / déconnecté",
-                _ => "Indéterminé"
-            },
-            PixelPlaybackName = presence.PixelPlay?.Name ?? string.Empty,
-            PixelRecordingName = presence.PixelRec?.Name ?? string.Empty,
-            RazerPlaybackName = presence.RazerPlay?.Name ?? string.Empty,
-            RazerRecordingName = presence.RazerRec?.Name ?? string.Empty,
-            QuestPlaybackName = presence.QuestPlay?.Name ?? string.Empty,
-            QuestRecordingName = presence.QuestRec?.Name ?? string.Empty,
-            ScreenPlaybackName = presence.Screen?.Name ?? string.Empty,
+                Id = ep.Profile.Id,
+                Name = ep.Profile.Name,
+                Icon = ep.Profile.Icon,
+                DetectionMode = ep.Profile.DetectionMode,
+                IsConnected = ep.IsConnected,
+                IsFallback = ep.IsFallback,
+                HasPlaybackEndpoint = ep.Playback is not null,
+                StatusText = ep.StatusText,
+                PlaybackName = ep.Playback?.Name ?? string.Empty,
+                RecordingName = ep.Recording?.Name ?? string.Empty
+            }).ToList(),
             DefaultPlaybackName = defPlay?.Name ?? string.Empty,
             DefaultRecordingName = defRec?.Name ?? string.Empty,
             LastEvent = lastEvent
         };
     }
 
-    private sealed class RoleBackups
+    private static bool IsProcessRunning(string? processName)
     {
-        public DeviceBackup? PixelPlay;
-        public DeviceBackup? PixelRec;
-        public DeviceBackup? RazerPlay;
-        public DeviceBackup? RazerRec;
-        public DeviceBackup? QuestPlay;
-        public DeviceBackup? QuestRec;
-        public DeviceBackup? Screen;
+        if (string.IsNullOrWhiteSpace(processName)) return false;
+        string clean = processName.Trim();
+        if (clean.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            clean = clean[..^4];
+        }
+        if (string.IsNullOrEmpty(clean)) return false;
+
+        try
+        {
+            Process[] procs = Process.GetProcessesByName(clean);
+            bool running = procs.Length > 0;
+            foreach (Process p in procs) p.Dispose();
+            return running;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
-    private static RoleBackups ExtractRoleBackups(List<DeviceBackup> records)
+    private static string[] SplitPatterns(string? raw)
     {
-        var roles = new RoleBackups();
-        foreach (DeviceBackup rec in records)
+        if (string.IsNullOrWhiteSpace(raw)) return [];
+        return raw.Split([';', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    }
+
+    private static DeviceBackup? FindMatchingBackup(
+        List<DeviceBackup> records,
+        string flow,
+        string[] includeAny,
+        string[]? exclude)
+    {
+        if (includeAny.Length == 0) return null;
+        for (int i = records.Count - 1; i >= 0; i--)
         {
-            bool render = string.Equals(rec.Flow, "Render", StringComparison.OrdinalIgnoreCase);
-            if (render && roles.PixelPlay is null && Like(rec.Description, "*Pixel Buds*") && !Like(rec.Description, "*Hands-Free*"))
-                roles.PixelPlay = rec;
-            if (!render && roles.PixelRec is null && Like(rec.Description, "*Pixel Buds*"))
-                roles.PixelRec = rec;
-            if (render && roles.RazerPlay is null && (Eq(rec.Name, "Razer") || (Like(rec.Description, "*BlackShark*") && !Like(rec.Description, "*Chat*"))))
-                roles.RazerPlay = rec;
-            if (!render && roles.RazerRec is null && (Eq(rec.Name, "Razer") || Like(rec.Description, "*BlackShark*")))
-                roles.RazerRec = rec;
-            if (render && roles.QuestPlay is null && (Like(rec.Description, "*Oculus Virtual Audio*") || Like(rec.Name, "*Quest*") || Like(rec.Description, "*Quest*")))
-                roles.QuestPlay = rec;
-            if (!render && roles.QuestRec is null && (Like(rec.Description, "*Oculus Virtual Audio*") || Like(rec.Name, "*Quest*") || Like(rec.Description, "*Quest*")))
-                roles.QuestRec = rec;
-            if (render && roles.Screen is null && (Eq(rec.Name, "Philips") || Like(rec.Description, "*Evnia*")))
-                roles.Screen = rec;
+            DeviceBackup rec = records[i];
+            if (!string.Equals(rec.Flow, flow, StringComparison.OrdinalIgnoreCase)) continue;
+
+            string candidate = $"{rec.Name} ({rec.Description})";
+            if (!MatchesAny(candidate, includeAny) && !MatchesAny(rec.Name, includeAny) && !MatchesAny(rec.Description, includeAny))
+                continue;
+
+            if (exclude is not null && exclude.Length > 0 && MatchesAny(candidate, exclude))
+                continue;
+
+            return rec;
         }
-        return roles;
+        return null;
     }
 
     private static LiveAudioEndpoint? ResolveEndpoint(
@@ -369,8 +397,8 @@ public sealed class AudioSwitcherEngine
         string flowLabel,
         string? explicitEndpointId,
         DeviceBackup? backup,
-        string[] includePatterns,
-        string[]? excludePatterns)
+        string[] includeAny,
+        string[]? exclude)
     {
         if (!string.IsNullOrWhiteSpace(explicitEndpointId))
         {
@@ -383,40 +411,39 @@ public sealed class AudioSwitcherEngine
         if (backup is not null)
         {
             string id = backup.EndpointId;
-            LiveAudioEndpoint? byId = devices.FirstOrDefault(d => d.Flow == flowLabel && string.Equals(d.Id, id, StringComparison.OrdinalIgnoreCase));
+            LiveAudioEndpoint? byId = devices.FirstOrDefault(d =>
+                d.Flow == flowLabel &&
+                string.Equals(d.Id, id, StringComparison.OrdinalIgnoreCase));
             if (byId is not null) return byId;
 
             string friendly = string.IsNullOrEmpty(backup.Description) ? backup.Name : $"{backup.Name} ({backup.Description})";
-            LiveAudioEndpoint? byName = devices.FirstOrDefault(d => d.Flow == flowLabel && string.Equals(d.Name, friendly, StringComparison.Ordinal));
+            LiveAudioEndpoint? byName = devices.FirstOrDefault(d =>
+                d.Flow == flowLabel &&
+                string.Equals(d.Name, friendly, StringComparison.Ordinal));
             if (byName is not null) return byName;
         }
 
-        return FindLive(devices, flowLabel, includePatterns, excludePatterns);
+        if (includeAny.Length == 0) return null;
+
+        foreach (string pattern in includeAny)
+        {
+            LiveAudioEndpoint? hit = devices.FirstOrDefault(d =>
+                d.Flow == flowLabel &&
+                Like(d.Name, pattern) &&
+                (exclude is null || exclude.Length == 0 || !MatchesAny(d.Name, exclude)));
+            if (hit is not null) return hit;
+        }
+
+        return null;
     }
 
-    private static LiveAudioEndpoint? FindLive(List<LiveAudioEndpoint> devices, string flowLabel, string[] include, string[]? exclude)
+    private static bool MatchesAny(string text, string[] patterns)
     {
-        foreach (LiveAudioEndpoint d in devices)
+        foreach (string p in patterns)
         {
-            if (d.Flow != flowLabel) continue;
-            bool ok = true;
-            foreach (string inc in include)
-            {
-                if (!Like(d.Name, inc)) { ok = false; break; }
-            }
-            if (!ok) continue;
-
-            if (exclude is not null)
-            {
-                foreach (string exc in exclude)
-                {
-                    if (Like(d.Name, exc)) { ok = false; break; }
-                }
-            }
-
-            if (ok) return d;
+            if (Like(text, p)) return true;
         }
-        return null;
+        return false;
     }
 
     private static bool Like(string? text, string pattern)
@@ -424,7 +451,4 @@ public sealed class AudioSwitcherEngine
         string body = Regex.Escape(pattern ?? string.Empty).Replace("\\*", ".*").Replace("\\?", ".");
         return Regex.IsMatch(text ?? string.Empty, $"^{body}$", RegexOptions.IgnoreCase);
     }
-
-    private static bool Eq(string? a, string? b) =>
-        string.Equals(a ?? string.Empty, b ?? string.Empty, StringComparison.OrdinalIgnoreCase);
 }

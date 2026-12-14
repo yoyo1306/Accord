@@ -47,28 +47,29 @@ internal static class Program
     {
         var engine = new AudioSwitcherEngine();
         AppSettings settings = SettingsStore.Load();
-        HeadsetPresence presence = engine.EvaluatePresence(settings);
-        string active = AudioSwitcherEngine.ResolveStartupProfile(presence);
+        SwitcherEvaluation eval = engine.Evaluate(settings);
+        EvaluatedProfile? winner = AudioSwitcherEngine.ResolvePriorityProfile(eval);
 
-        Console.WriteLine($"DataDir={AppPaths.DataDir} (Portable={AppPaths.IsPortable})");
-        Console.WriteLine($"PixelOn={presence.PixelOn} RazerOn={presence.RazerOn} ({presence.RazerRawState}) QuestOn={presence.QuestOn} -> {active}");
-        Console.WriteLine($"PixelPlay {FormatEndpoint(presence.PixelPlay)}");
-        Console.WriteLine($"PixelRec  {FormatEndpoint(presence.PixelRec)}");
-        Console.WriteLine($"RazerPlay {FormatEndpoint(presence.RazerPlay)}");
-        Console.WriteLine($"RazerRec  {FormatEndpoint(presence.RazerRec)}");
-        Console.WriteLine($"QuestPlay {FormatEndpoint(presence.QuestPlay)}");
-        Console.WriteLine($"QuestRec  {FormatEndpoint(presence.QuestRec)}");
-        Console.WriteLine($"Screen    {FormatEndpoint(presence.Screen)}");
+        Console.WriteLine($"DataDir={AppPaths.DataDir} (Portable={AppPaths.IsPortable}) | PriorityMode={settings.PriorityMode}");
+        Console.WriteLine($"Selected -> {winner?.Profile.Name ?? "(aucun)"}");
+        for (int i = 0; i < eval.Profiles.Count; i++)
+        {
+            EvaluatedProfile p = eval.Profiles[i];
+            Console.WriteLine($"  #{i + 1} [{p.Profile.Name}] mode={p.Profile.DetectionMode} connected={p.IsConnected} ({p.StatusText})");
+            Console.WriteLine($"       Play: {FormatEndpoint(p.Playback)}");
+            if (p.Recording is not null || !string.IsNullOrWhiteSpace(p.Profile.RecordingPattern) || !string.IsNullOrWhiteSpace(p.Profile.RecordingEndpointId))
+            {
+                Console.WriteLine($"       Rec : {FormatEndpoint(p.Recording)}");
+            }
+        }
         return 0;
     }
 
     private static void RunLoop()
     {
         var engine = new AudioSwitcherEngine();
-        string activeProfile = "Screen";
-        bool pixelWas = false;
-        bool razerWas = false;
-        bool questWas = false;
+        string activeProfileId = string.Empty;
+        var wasConnected = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         bool manualOverride = false;
         long lastManualStamp = 0;
         string lastEvent = "Surveillance démarrée";
@@ -83,29 +84,35 @@ internal static class Program
         {
             AppSettings settings = SettingsStore.Load();
             List<DeviceBackup> backups = BackupStore.Load();
-            HeadsetPresence presence = engine.EvaluatePresence(settings, backups);
+            SwitcherEvaluation eval = engine.Evaluate(settings, backups);
 
             lastManualStamp = settings.ManualOverrideStamp;
+            EvaluatedProfile? initial;
             if (!string.IsNullOrWhiteSpace(settings.ManualProfileOverride))
             {
-                activeProfile = settings.ManualProfileOverride;
-                manualOverride = true;
+                initial = eval.FindByIdOrName(settings.ManualProfileOverride)
+                    ?? AudioSwitcherEngine.ResolvePriorityProfile(eval);
+                manualOverride = initial is not null;
             }
             else
             {
-                activeProfile = AudioSwitcherEngine.ResolveStartupProfile(presence);
+                initial = AudioSwitcherEngine.ResolvePriorityProfile(eval);
             }
 
-            Log($"Surveillance démarrée (Pixel={presence.PixelOn}, RazerHID={presence.RazerOn}, Quest={presence.QuestOn} -> {activeProfile})");
-            engine.RepairSavedNames(backups, Log);
-            engine.ApplyProfile(activeProfile, presence, Log);
+            activeProfileId = initial?.Profile.Id ?? string.Empty;
+            string summary = string.Join(", ", eval.Profiles.Where(p => !p.IsFallback).Select(p => $"{p.Profile.Name}={p.IsConnected}"));
+            Log($"Surveillance démarrée ({summary} -> {initial?.Profile.Name ?? "Aucun"} | mode={settings.PriorityMode})");
 
-            pixelWas = presence.PixelOn;
-            razerWas = presence.RazerOn;
-            questWas = presence.QuestOn;
+            engine.RepairSavedNames(backups, Log);
+            engine.ApplyProfile(initial, Log);
+
+            foreach (EvaluatedProfile ep in eval.Profiles)
+            {
+                wasConnected[ep.Profile.Id] = ep.IsConnected;
+            }
 
             SettingsStore.SaveWatcherStatus(AudioSwitcherEngine.BuildStatus(
-                presence, activeProfile, manualOverride, Environment.ProcessId, lastEvent));
+                eval, initial, manualOverride, settings.PriorityMode, Environment.ProcessId, lastEvent));
         }
         catch (Exception ex)
         {
@@ -119,77 +126,104 @@ internal static class Program
             {
                 AppSettings settings = SettingsStore.Load();
                 pollSeconds = Math.Clamp(settings.PollIntervalSeconds, 1, 15);
+                bool strictMode = string.Equals(settings.PriorityMode, "Strict", StringComparison.OrdinalIgnoreCase);
                 List<DeviceBackup> backups = BackupStore.Load();
 
                 engine.RepairSavedNames(backups, Log);
-                HeadsetPresence presence = engine.EvaluatePresence(settings, backups);
-                bool pixelOn = presence.PixelOn;
-                bool razerOn = presence.RazerOn;
-                bool questOn = presence.QuestOn;
+                SwitcherEvaluation eval = engine.Evaluate(settings, backups);
 
                 bool hardwareChanged = false;
+                EvaluatedProfile? target = eval.FindByIdOrName(activeProfileId);
 
-                // Manual override triggered from UI
+                // 1. Handle manual override triggered from UI
                 if (settings.ManualOverrideStamp != lastManualStamp)
                 {
                     lastManualStamp = settings.ManualOverrideStamp;
                     if (!string.IsNullOrWhiteSpace(settings.ManualProfileOverride))
                     {
-                        activeProfile = settings.ManualProfileOverride;
-                        manualOverride = true;
-                        engine.ApplyProfile(activeProfile, presence, Log);
+                        EvaluatedProfile? requested = eval.FindByIdOrName(settings.ManualProfileOverride);
+                        if (requested is not null)
+                        {
+                            target = requested;
+                            activeProfileId = requested.Profile.Id;
+                            manualOverride = true;
+                            engine.ApplyProfile(target, Log);
+                        }
                     }
                     else
                     {
                         manualOverride = false;
-                        activeProfile = AudioSwitcherEngine.ResolveStartupProfile(presence);
-                        engine.ApplyProfile(activeProfile, presence, Log);
+                        target = AudioSwitcherEngine.ResolvePriorityProfile(eval);
+                        activeProfileId = target?.Profile.Id ?? string.Empty;
+                        engine.ApplyProfile(target, Log);
                     }
                 }
 
-                // Hardware transitions always take priority (last connected headset wins) and clear manual override
-                if (questOn && !questWas)
+                // 2. Detect newly connected or disconnected profiles
+                EvaluatedProfile? newlyConnected = null;
+                foreach (EvaluatedProfile ep in eval.Profiles)
                 {
-                    activeProfile = "Quest";
-                    manualOverride = false;
-                    hardwareChanged = true;
-                    engine.ApplyProfile(activeProfile, presence, Log);
+                    if (ep.IsFallback) continue;
+                    bool prev = wasConnected.TryGetValue(ep.Profile.Id, out bool w) && w;
+                    if (ep.IsConnected && !prev)
+                    {
+                        hardwareChanged = true;
+                        newlyConnected ??= ep;
+                    }
+                    else if (!ep.IsConnected && prev)
+                    {
+                        hardwareChanged = true;
+                    }
                 }
-                else if (razerOn && !razerWas)
+
+                // 3. Apply switching rules (Strict vs LastConnected)
+                if (strictMode)
                 {
-                    activeProfile = "Razer";
-                    manualOverride = false;
-                    hardwareChanged = true;
-                    engine.ApplyProfile(activeProfile, presence, Log);
-                }
-                else if (pixelOn && !pixelWas)
-                {
-                    activeProfile = "Pixel";
-                    manualOverride = false;
-                    hardwareChanged = true;
-                    engine.ApplyProfile(activeProfile, presence, Log);
-                }
-                else if (activeProfile == "Quest" && !questOn && !manualOverride)
-                {
-                    activeProfile = pixelOn ? "Pixel" : (razerOn ? "Razer" : "Screen");
-                    hardwareChanged = true;
-                    engine.ApplyProfile(activeProfile, presence, Log);
-                }
-                else if (activeProfile == "Razer" && !razerOn && !manualOverride)
-                {
-                    activeProfile = questOn ? "Quest" : (pixelOn ? "Pixel" : "Screen");
-                    hardwareChanged = true;
-                    engine.ApplyProfile(activeProfile, presence, Log);
-                }
-                else if (activeProfile == "Pixel" && !pixelOn && !manualOverride)
-                {
-                    activeProfile = questOn ? "Quest" : (razerOn ? "Razer" : "Screen");
-                    hardwareChanged = true;
-                    engine.ApplyProfile(activeProfile, presence, Log);
+                    if (hardwareChanged) manualOverride = false;
+                    if (!manualOverride)
+                    {
+                        EvaluatedProfile? best = AudioSwitcherEngine.ResolvePriorityProfile(eval);
+                        if (best is not null && !string.Equals(best.Profile.Id, activeProfileId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            target = best;
+                            activeProfileId = best.Profile.Id;
+                            engine.ApplyProfile(target, Log);
+                        }
+                        else
+                        {
+                            target = best;
+                            engine.EnsureApplied(target, Log);
+                        }
+                    }
+                    else
+                    {
+                        engine.EnsureApplied(target, Log);
+                    }
                 }
                 else
                 {
-                    engine.EnsureApplied(activeProfile, presence, Log);
+                    // LastConnected: a newly connected device wins immediately; disconnecting falls back by priority order
+                    if (newlyConnected is not null)
+                    {
+                        target = newlyConnected;
+                        activeProfileId = newlyConnected.Profile.Id;
+                        manualOverride = false;
+                        engine.ApplyProfile(target, Log);
+                    }
+                    else if (!manualOverride && (target is null || (!target.IsFallback && !target.IsConnected) || target.Playback is null))
+                    {
+                        EvaluatedProfile? best = AudioSwitcherEngine.ResolvePriorityProfile(eval);
+                        if (best is not null)
+                        {
+                            target = best;
+                            activeProfileId = best.Profile.Id;
+                            engine.ApplyProfile(target, Log);
+                        }
+                    }
+                    else
+                    {
+                        engine.EnsureApplied(target, Log);
+                    }
                 }
 
                 if (hardwareChanged && !string.IsNullOrWhiteSpace(settings.ManualProfileOverride))
@@ -200,12 +234,14 @@ internal static class Program
                     SettingsStore.Save(settings);
                 }
 
-                pixelWas = pixelOn;
-                razerWas = razerOn;
-                questWas = questOn;
+                wasConnected.Clear();
+                foreach (EvaluatedProfile ep in eval.Profiles)
+                {
+                    wasConnected[ep.Profile.Id] = ep.IsConnected;
+                }
 
                 SettingsStore.SaveWatcherStatus(AudioSwitcherEngine.BuildStatus(
-                    presence, activeProfile, manualOverride, Environment.ProcessId, lastEvent));
+                    eval, target, manualOverride, settings.PriorityMode, Environment.ProcessId, lastEvent));
             }
             catch (Exception ex)
             {

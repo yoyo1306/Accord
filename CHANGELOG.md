@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.0 — 2026-12-14
+
+### Nouveautés
+- **Profils de bascule dynamiques et ordre de priorité personnalisable** :
+  - Ajout, modification, suppression et réordonnancement (**▲ / ▼**) des profils directement dans **Options → Profils et ordre de priorité** (avec tes 4 profils `Quest`, `Pixel Buds`, `Razer` et `Écran` préconfigurés automatiquement).
+  - Choix du mode de priorité dans **Options** : **Dernier connecté** (un appareil qui s'allume prend immédiatement la main, repli selon l'ordre de la liste à la déconnexion) ou **Priorité stricte** (l'appareil actif le plus haut dans la liste gagne toujours).
+  - 5 méthodes de détection génériques configurables par profil : **Présence audio Windows**, **Bluetooth (nom)**, **Processus actif (`.exe`)**, **Dongle Razer HID** et **Sortie de repli**.
+  - Bandeau supérieur **Bascule automatique** généré dynamiquement à partir de tes profils actifs.
+
 ## 2.1.0 — 2026-11-30
 
 ### Nouveautés

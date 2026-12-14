@@ -42,7 +42,7 @@ public sealed partial class MainWindow : Window
     private bool _isRefreshingLive;
 
     private WatcherStatus? _latestLiveStatus;
-    private HeadsetPresence? _latestPresence;
+    private SwitcherEvaluation? _latestEvaluation;
     private IntPtr _hwnd;
     private WndProcDelegate? _newWndProc;
     private IntPtr _oldWndProc;
@@ -128,6 +128,7 @@ public sealed partial class MainWindow : Window
 
             SelectComboByTag(ThemeComboBox, _settings.Theme);
             SelectComboByTag(PollIntervalComboBox, _settings.PollIntervalSeconds.ToString());
+            SelectComboByTag(PriorityModeComboBox, _settings.PriorityMode);
 
             bool autoSwitchOn = StartupManager.IsAutoSwitchEnabled();
             BannerAutoSwitchToggle.IsOn = autoSwitchOn;
@@ -320,13 +321,14 @@ public sealed partial class MainWindow : Window
         {
             lbl.Foreground = p.TextSecondary;
         }
-        foreach (TextBlock desc in new[] { OptThemeDesc, StoragePathText, OptWatcherDesc, OptPollDesc, OptProfileSummaryDesc, OptBootRestoreDesc, BackupSummaryText })
+        foreach (TextBlock desc in new[] { OptThemeDesc, StoragePathText, OptWatcherDesc, OptPollDesc, OptPriorityDesc, OptProfileSummaryDesc, OptBootRestoreDesc, BackupSummaryText })
         {
             desc.Foreground = p.TextMuted;
         }
 
         StyleFlowTabs(p);
         RenderLiveBannerUi(p);
+        RenderProfilesListUi();
         RenderDeviceList();
         UpdateInspectorTheme(p);
     }
@@ -402,7 +404,7 @@ public sealed partial class MainWindow : Window
 
         TotalDevicesStatusText.Text = $"{_allDevices.Count} appareils lus";
         UpdateBackupSummary();
-        PopulateProfileTargetCombos();
+        RenderProfilesListUi();
 
         _selectedDeviceKey = prevKey;
         RenderDeviceList();
@@ -718,44 +720,31 @@ public sealed partial class MainWindow : Window
         try
         {
             AppSettings snapshotSettings = SettingsStore.Load();
-            (HeadsetPresence presence, WatcherStatus? fileStatus, bool watcherRunning) = await Task.Run(() =>
+            (SwitcherEvaluation eval, WatcherStatus? fileStatus, bool watcherRunning) = await Task.Run(() =>
             {
                 WatcherStatus? ws = SettingsStore.LoadWatcherStatus();
                 bool running = StartupManager.IsWatcherRunning();
-                HeadsetPresence pres = _switcherEngine.EvaluatePresence(snapshotSettings);
-                return (pres, ws, running);
+                SwitcherEvaluation ev = _switcherEngine.Evaluate(snapshotSettings);
+                return (ev, ws, running);
             });
 
-            _latestPresence = presence;
+            _latestEvaluation = eval;
 
             bool manual = !string.IsNullOrWhiteSpace(snapshotSettings.ManualProfileOverride);
-            string activeProfile = manual
-                ? snapshotSettings.ManualProfileOverride
-                : (watcherRunning && fileStatus is not null ? fileStatus.ActiveProfile : DetectActiveProfileFromDefault(presence));
+            EvaluatedProfile? active = manual
+                ? eval.FindByIdOrName(snapshotSettings.ManualProfileOverride)
+                : (watcherRunning && fileStatus is not null
+                    ? eval.FindByIdOrName(fileStatus.ActiveProfileId) ?? eval.FindByIdOrName(fileStatus.ActiveProfile)
+                    : null);
+            active ??= DetectActiveProfileFromDefault(eval);
 
-            LiveAudioEndpoint? defOut = null;
-            try { defOut = AudioCoreCom.GetDefaultEndpoint(0, 1); } catch { }
-
-            _latestLiveStatus = new WatcherStatus
-            {
-                ActiveProfile = activeProfile,
-                ManualOverride = manual,
-                PixelConnected = presence.PixelOn,
-                RazerConnected = presence.RazerOn,
-                QuestConnected = presence.QuestOn,
-                RazerStateLabel = presence.RazerRawState switch
-                {
-                    RazerHeadsetState.Connected => "Connecté (2,4 GHz)",
-                    RazerHeadsetState.Disconnected => "Éteint / déconnecté",
-                    _ => "Dongle occupé"
-                },
-                PixelPlaybackName = presence.PixelPlay?.Name ?? string.Empty,
-                RazerPlaybackName = presence.RazerPlay?.Name ?? string.Empty,
-                QuestPlaybackName = presence.QuestPlay?.Name ?? string.Empty,
-                ScreenPlaybackName = presence.Screen?.Name ?? string.Empty,
-                DefaultPlaybackName = defOut?.Name ?? fileStatus?.DefaultPlaybackName ?? string.Empty,
-                WatcherPid = watcherRunning ? (fileStatus?.WatcherPid ?? 1) : 0
-            };
+            _latestLiveStatus = AudioSwitcherEngine.BuildStatus(
+                eval,
+                active,
+                manual,
+                snapshotSettings.PriorityMode,
+                watcherRunning ? (fileStatus?.WatcherPid ?? 1) : 0,
+                fileStatus?.LastEvent ?? string.Empty);
 
             RenderLiveBannerUi(ThemePalette.For(RootGrid.ActualTheme));
         }
@@ -769,21 +758,21 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private static string DetectActiveProfileFromDefault(HeadsetPresence p)
+    private static EvaluatedProfile? DetectActiveProfileFromDefault(SwitcherEvaluation eval)
     {
         try
         {
             string? defId = AudioCoreCom.GetDefaultEndpoint(0, 1)?.Id;
             if (!string.IsNullOrEmpty(defId))
             {
-                if (p.QuestPlay is not null && string.Equals(p.QuestPlay.Id, defId, StringComparison.OrdinalIgnoreCase)) return "Quest";
-                if (p.PixelPlay is not null && string.Equals(p.PixelPlay.Id, defId, StringComparison.OrdinalIgnoreCase)) return "Pixel";
-                if (p.RazerPlay is not null && string.Equals(p.RazerPlay.Id, defId, StringComparison.OrdinalIgnoreCase)) return "Razer";
-                if (p.Screen is not null && string.Equals(p.Screen.Id, defId, StringComparison.OrdinalIgnoreCase)) return "Screen";
+                EvaluatedProfile? hit = eval.Profiles.FirstOrDefault(p =>
+                    p.Playback is not null &&
+                    string.Equals(p.Playback.Id, defId, StringComparison.OrdinalIgnoreCase));
+                if (hit is not null) return hit;
             }
         }
         catch { }
-        return AudioSwitcherEngine.ResolveStartupProfile(p);
+        return AudioSwitcherEngine.ResolvePriorityProfile(eval);
     }
 
     private void RenderLiveBannerUi(ThemePalette p)
@@ -814,32 +803,100 @@ public sealed partial class MainWindow : Window
 
         ClearManualOverrideButton.Visibility = s?.ManualOverride == true ? Visibility.Visible : Visibility.Collapsed;
 
-        string active = s?.ActiveProfile ?? "Screen";
-        bool pixelOn = s?.PixelConnected == true;
-        bool razerOn = s?.RazerConnected == true;
-        bool questOn = s?.QuestConnected == true;
+        // Build dynamic profile pills from evaluated live status (or configured profiles before first poll)
+        List<ProfileLiveState> pills = s is not null && s.Profiles.Count > 0
+            ? s.Profiles
+            : _settings.SwitcherProfiles.Where(pr => pr.Enabled).Select(pr => new ProfileLiveState
+            {
+                Id = pr.Id,
+                Name = pr.Name,
+                Icon = pr.Icon,
+                DetectionMode = pr.DetectionMode,
+                IsFallback = string.Equals(pr.DetectionMode, "Fallback", StringComparison.OrdinalIgnoreCase),
+                StatusText = "..."
+            }).ToList();
 
-        PixelProfileSub.Text = pixelOn ? "Connecté" : (string.IsNullOrEmpty(s?.PixelPlaybackName) ? "Absent" : "Veille");
-        RazerProfileSub.Text = razerOn ? "Connecté (2,4 GHz)" : (string.IsNullOrEmpty(s?.RazerPlaybackName) ? "Absent" : "Éteint");
-        QuestProfileSub.Text = questOn ? "Link actif" : (string.IsNullOrEmpty(s?.QuestPlaybackName) ? "Absent" : "Veille");
-        ScreenProfileSub.Text = string.IsNullOrEmpty(s?.ScreenPlaybackName) ? "Non trouvé" : "Disponible";
+        string activeId = s?.ActiveProfileId ?? string.Empty;
+        ProfilePillsGrid.Children.Clear();
+        ProfilePillsGrid.ColumnDefinitions.Clear();
 
-        PixelProfileDot.Fill = pixelOn ? p.SuccessDot : p.NeutralDot;
-        RazerProfileDot.Fill = razerOn ? p.SuccessDot : p.NeutralDot;
-        QuestProfileDot.Fill = questOn ? p.SuccessDot : p.NeutralDot;
-        ScreenProfileDot.Fill = !string.IsNullOrEmpty(s?.ScreenPlaybackName) ? p.SuccessDot : p.NeutralDot;
+        for (int i = 0; i < pills.Count; i++)
+        {
+            ProfileLiveState item = pills[i];
+            ProfilePillsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        StyleProfileButton(PixelProfileButton, PixelProfileSub, active == "Pixel", p);
-        StyleProfileButton(RazerProfileButton, RazerProfileSub, active == "Razer", p);
-        StyleProfileButton(QuestProfileButton, QuestProfileSub, active == "Quest", p);
-        StyleProfileButton(ScreenProfileButton, ScreenProfileSub, active == "Screen", p);
-    }
+            bool isActive = !string.IsNullOrEmpty(activeId) &&
+                            string.Equals(item.Id, activeId, StringComparison.OrdinalIgnoreCase);
 
-    private static void StyleProfileButton(Button btn, TextBlock sub, bool isActive, ThemePalette p)
-    {
-        btn.Background = isActive ? p.AccentSoftBackground : p.SubtleCardBackground;
-        btn.BorderBrush = isActive ? p.AccentSoftBorder : p.CardBorder;
-        sub.Foreground = isActive ? p.AccentText : p.TextMuted;
+            var innerGrid = new Grid { ColumnSpacing = 7 };
+            innerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            innerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            innerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var icon = new FontIcon
+            {
+                Glyph = GetProfileIconGlyph(item.Icon),
+                FontSize = 15,
+                VerticalAlignment = VerticalAlignment.Center,
+                Foreground = isActive ? p.AccentText : p.TextPrimary
+            };
+            Grid.SetColumn(icon, 0);
+            innerGrid.Children.Add(icon);
+
+            var textStack = new StackPanel { Spacing = 1 };
+            textStack.Children.Add(new TextBlock
+            {
+                Text = item.Name,
+                FontSize = 12.5,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Foreground = p.TextPrimary,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            var subText = new TextBlock
+            {
+                Text = item.StatusText,
+                FontSize = 11,
+                Foreground = isActive ? p.AccentText : p.TextMuted,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            textStack.Children.Add(subText);
+            Grid.SetColumn(textStack, 1);
+            innerGrid.Children.Add(textStack);
+
+            bool dotGreen = item.IsFallback ? item.HasPlaybackEndpoint : item.IsConnected;
+            var dot = new Ellipse
+            {
+                Width = 8,
+                Height = 8,
+                VerticalAlignment = VerticalAlignment.Center,
+                Fill = dotGreen ? p.SuccessDot : p.NeutralDot
+            };
+            Grid.SetColumn(dot, 2);
+            innerGrid.Children.Add(dot);
+
+            var btn = new Button
+            {
+                Tag = item.Id,
+                ClickMode = ClickMode.Release,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(10, 8, 10, 8),
+                CornerRadius = new CornerRadius(6),
+                BorderThickness = new Thickness(1),
+                Background = isActive ? p.AccentSoftBackground : p.SubtleCardBackground,
+                BorderBrush = isActive ? p.AccentSoftBorder : p.CardBorder,
+                Content = innerGrid
+            };
+            btn.Click += ProfileButton_Click;
+
+            string tip = string.IsNullOrWhiteSpace(item.PlaybackName)
+                ? $"{item.Name} — {item.StatusText}"
+                : $"{item.Name} — {item.PlaybackName}";
+            ToolTipService.SetToolTip(btn, tip);
+
+            Grid.SetColumn(btn, i);
+            ProfilePillsGrid.Children.Add(btn);
+        }
     }
 
     // ==================== USER ACTIONS ====================
@@ -915,23 +972,30 @@ public sealed partial class MainWindow : Window
 
     private async void ProfileButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button btn || btn.Tag is not string profile) return;
+        if (sender is not Button btn || btn.Tag is not string profileId) return;
 
         try
         {
-            HeadsetPresence presence = _latestPresence ?? await Task.Run(() => _switcherEngine.EvaluatePresence(_settings));
-            bool applied = await Task.Run(() => _switcherEngine.ApplyProfile(profile, presence));
-            if (!applied)
+            SwitcherEvaluation eval = _latestEvaluation ?? await Task.Run(() => _switcherEngine.Evaluate(_settings));
+            EvaluatedProfile? target = eval.FindByIdOrName(profileId);
+            if (target is null)
             {
-                SetStatus($"Impossible d'activer le profil {profile} : périphérique audio absent ou inactif.", StatusKind.Warning);
+                SetStatus("Profil introuvable.", StatusKind.Warning);
                 return;
             }
 
-            _settings.ManualProfileOverride = profile;
+            bool applied = await Task.Run(() => _switcherEngine.ApplyProfile(target));
+            if (!applied)
+            {
+                SetStatus($"Impossible d'activer le profil {target.Profile.Name} : périphérique audio absent ou inactif.", StatusKind.Warning);
+                return;
+            }
+
+            _settings.ManualProfileOverride = target.Profile.Id;
             _settings.ManualOverrideStamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             SettingsStore.Save(_settings);
 
-            SetStatus($"Profil audio basculé sur {FormatProfileLabel(profile)}.", StatusKind.Success);
+            SetStatus($"Profil audio basculé sur {target.Profile.Name}.", StatusKind.Success);
             ReloadDevices(keepSelection: true);
             await RefreshLiveBannerAsync();
         }
@@ -949,10 +1013,10 @@ public sealed partial class MainWindow : Window
 
         try
         {
-            HeadsetPresence presence = await Task.Run(() => _switcherEngine.EvaluatePresence(_settings));
-            string autoProfile = AudioSwitcherEngine.ResolveStartupProfile(presence);
-            await Task.Run(() => _switcherEngine.ApplyProfile(autoProfile, presence));
-            SetStatus($"Retour en mode automatique ({FormatProfileLabel(autoProfile)}).", StatusKind.Success);
+            SwitcherEvaluation eval = await Task.Run(() => _switcherEngine.Evaluate(_settings));
+            EvaluatedProfile? autoProfile = AudioSwitcherEngine.ResolvePriorityProfile(eval);
+            await Task.Run(() => _switcherEngine.ApplyProfile(autoProfile));
+            SetStatus($"Retour en mode automatique ({autoProfile?.Profile.Name ?? "Aucun"}).", StatusKind.Success);
         }
         catch (Exception ex)
         {
@@ -1285,32 +1349,308 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void PopulateProfileTargetCombos()
+    private void PriorityModeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        _suppressUiEvents = true;
-        try
+        if (_suppressUiEvents) return;
+        if (PriorityModeComboBox.SelectedItem is ComboBoxItem item && item.Tag is string mode)
         {
-            var playbackOptions = _allDevices.Where(d => d.Flow == "Render").ToList();
-            var recordingOptions = _allDevices.Where(d => d.Flow == "Capture").ToList();
-
-            FillTargetCombo(PixelPlayCombo, playbackOptions, _settings.Profiles.PixelPlaybackId);
-            FillTargetCombo(PixelRecCombo, recordingOptions, _settings.Profiles.PixelRecordingId);
-            FillTargetCombo(RazerPlayCombo, playbackOptions, _settings.Profiles.RazerPlaybackId);
-            FillTargetCombo(RazerRecCombo, recordingOptions, _settings.Profiles.RazerRecordingId);
-            FillTargetCombo(QuestPlayCombo, playbackOptions, _settings.Profiles.QuestPlaybackId);
-            FillTargetCombo(QuestRecCombo, recordingOptions, _settings.Profiles.QuestRecordingId);
-            FillTargetCombo(ScreenPlayCombo, playbackOptions, _settings.Profiles.ScreenPlaybackId);
-        }
-        finally
-        {
-            _suppressUiEvents = false;
+            _settings.PriorityMode = mode;
+            SettingsStore.Save(_settings);
+            string label = mode == "Strict" ? "Priorité stricte (ordre de la liste)" : "Dernier connecté gagne";
+            SetStatus($"Règle de priorité : {label}.", StatusKind.Info);
+            _ = RefreshLiveBannerAsync();
         }
     }
 
-    private static void FillTargetCombo(ComboBox combo, List<AudioDevice> candidates, string selectedEndpointId)
+    private void RenderProfilesListUi()
+    {
+        ThemePalette p = ThemePalette.For(RootGrid.ActualTheme);
+        var list = _settings.SwitcherProfiles;
+
+        OptProfileSummaryDesc.Text = list.Count == 0
+            ? "Aucun profil configuré"
+            : string.Join(" › ", list.Select(x => x.Name));
+
+        ProfilesListPanel.Children.Clear();
+
+        for (int i = 0; i < list.Count; i++)
+        {
+            SwitcherProfile prof = list[i];
+            int idx = i;
+
+            var card = new Border
+            {
+                CornerRadius = new CornerRadius(6),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(10, 8, 8, 8),
+                Background = p.SubtleCardBackground,
+                BorderBrush = p.CardBorder
+            };
+
+            var grid = new Grid { ColumnSpacing = 8 };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var rankBadge = new Border
+            {
+                CornerRadius = new CornerRadius(4),
+                MinWidth = 22,
+                Height = 22,
+                Background = p.NeutralPillBackground,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var rankText = new TextBlock
+            {
+                Text = (idx + 1).ToString(),
+                FontSize = 11,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Foreground = p.NeutralPillForeground,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Microsoft.UI.Xaml.Documents.Typography.SetNumeralAlignment(rankText, FontNumeralAlignment.Tabular);
+            rankBadge.Child = rankText;
+            Grid.SetColumn(rankBadge, 0);
+            grid.Children.Add(rankBadge);
+
+            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 1 };
+            var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            titleRow.Children.Add(new FontIcon { Glyph = GetProfileIconGlyph(prof.Icon), FontSize = 13, Foreground = p.TextPrimary });
+            titleRow.Children.Add(new TextBlock
+            {
+                Text = prof.Name,
+                FontSize = 12.5,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Foreground = p.TextPrimary,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            info.Children.Add(titleRow);
+            info.Children.Add(new TextBlock
+            {
+                Text = FormatDetectionSummary(prof),
+                FontSize = 11,
+                Foreground = p.TextMuted,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            Grid.SetColumn(info, 1);
+            grid.Children.Add(info);
+
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+
+            var upBtn = MakeSmallIconButton("\uE70E", "Monter en priorité", idx > 0);
+            upBtn.Click += (_, _) => MoveProfile(idx, -1);
+            actions.Children.Add(upBtn);
+
+            var downBtn = MakeSmallIconButton("\uE70D", "Descendre en priorité", idx < list.Count - 1);
+            downBtn.Click += (_, _) => MoveProfile(idx, +1);
+            actions.Children.Add(downBtn);
+
+            var editBtn = MakeSmallIconButton("\uE70F", "Modifier ce profil", true);
+            editBtn.Click += async (_, _) => await OpenProfileEditorDialogAsync(prof);
+            actions.Children.Add(editBtn);
+
+            var delBtn = MakeSmallIconButton("\uE74D", "Supprimer ce profil", list.Count > 1);
+            delBtn.Click += (_, _) => DeleteProfile(idx);
+            actions.Children.Add(delBtn);
+
+            Grid.SetColumn(actions, 2);
+            grid.Children.Add(actions);
+
+            card.Child = grid;
+            ProfilesListPanel.Children.Add(card);
+        }
+    }
+
+    private static Button MakeSmallIconButton(string glyph, string tooltip, bool enabled)
+    {
+        var btn = new Button
+        {
+            ClickMode = ClickMode.Release,
+            Width = 28,
+            Height = 28,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(4),
+            Background = new SolidColorBrush(Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            IsEnabled = enabled,
+            Content = new FontIcon { Glyph = glyph, FontSize = 12 }
+        };
+        ToolTipService.SetToolTip(btn, tooltip);
+        return btn;
+    }
+
+    private void MoveProfile(int index, int delta)
+    {
+        int target = index + delta;
+        if (target < 0 || target >= _settings.SwitcherProfiles.Count) return;
+
+        SwitcherProfile item = _settings.SwitcherProfiles[index];
+        _settings.SwitcherProfiles.RemoveAt(index);
+        _settings.SwitcherProfiles.Insert(target, item);
+        SettingsStore.Save(_settings);
+
+        RenderProfilesListUi();
+        SetStatus($"Priorité de {item.Name} mise à jour (#{target + 1}).", StatusKind.Info);
+        _ = RefreshLiveBannerAsync();
+    }
+
+    private void DeleteProfile(int index)
+    {
+        if (index < 0 || index >= _settings.SwitcherProfiles.Count || _settings.SwitcherProfiles.Count <= 1) return;
+        string removedName = _settings.SwitcherProfiles[index].Name;
+        _settings.SwitcherProfiles.RemoveAt(index);
+        SettingsStore.Save(_settings);
+
+        RenderProfilesListUi();
+        SetStatus($"Profil « {removedName} » supprimé.", StatusKind.Info);
+        _ = RefreshLiveBannerAsync();
+    }
+
+    private async void AddProfileButton_Click(object sender, RoutedEventArgs e)
+    {
+        await OpenProfileEditorDialogAsync(existing: null);
+    }
+
+    private async Task OpenProfileEditorDialogAsync(SwitcherProfile? existing)
+    {
+        bool isNew = existing is null;
+        SwitcherProfile draft = existing ?? new SwitcherProfile
+        {
+            Id = Guid.NewGuid().ToString("N")[..8],
+            Name = string.Empty,
+            Icon = "Headset",
+            DetectionMode = "AudioEndpoint"
+        };
+
+        var nameBox = new TextBox
+        {
+            Header = "Nom du profil",
+            PlaceholderText = "Ex. AirPods, Enceintes, DAC, Casque VR...",
+            Text = draft.Name
+        };
+
+        var iconCombo = new ComboBox { Header = "Icône", HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var (label, tag) in new[]
+        {
+            ("Casque audio", "Headset"),
+            ("Écouteurs", "Earbuds"),
+            ("Casque VR", "Vr"),
+            ("Écran", "Monitor"),
+            ("Haut-parleurs", "Speaker"),
+            ("Microphone", "Mic")
+        })
+        {
+            iconCombo.Items.Add(new ComboBoxItem { Content = label, Tag = tag });
+        }
+        SelectComboByTag(iconCombo, draft.Icon);
+
+        var modeCombo = new ComboBox { Header = "Méthode de détection", HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var (label, tag) in new[]
+        {
+            ("Présence audio Windows (Actif)", "AudioEndpoint"),
+            ("Bluetooth (nom de l'appareil)", "Bluetooth"),
+            ("Processus actif (.exe)", "Process"),
+            ("Dongle Razer HID (2,4 GHz)", "RazerHid"),
+            ("Sortie de repli (quand rien d'autre n'est actif)", "Fallback")
+        })
+        {
+            modeCombo.Items.Add(new ComboBoxItem { Content = label, Tag = tag });
+        }
+        SelectComboByTag(modeCombo, draft.DetectionMode);
+
+        var detectValBox = new TextBox
+        {
+            Header = "Nom Bluetooth ou processus",
+            PlaceholderText = "Ex. Pixel Buds ou OculusDash.exe",
+            Text = draft.DetectionValue
+        };
+
+        void UpdateDetectBoxVisibility()
+        {
+            string mode = GetSelectedComboTag(modeCombo);
+            if (mode == "Bluetooth")
+            {
+                detectValBox.Visibility = Visibility.Visible;
+                detectValBox.Header = "Nom de l'appareil Bluetooth (mot-clé)";
+                detectValBox.PlaceholderText = "Ex. Pixel Buds, AirPods, WH-1000XM5";
+            }
+            else if (mode == "Process")
+            {
+                detectValBox.Visibility = Visibility.Visible;
+                detectValBox.Header = "Nom du processus actif";
+                detectValBox.PlaceholderText = "Ex. OculusDash.exe, VirtualDesktop.Streamer.exe";
+            }
+            else
+            {
+                detectValBox.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        modeCombo.SelectionChanged += (_, _) => UpdateDetectBoxVisibility();
+        UpdateDetectBoxVisibility();
+
+        var playCombo = new ComboBox { Header = "Périphérique de sortie (Lecture)", HorizontalAlignment = HorizontalAlignment.Stretch };
+        FillTargetCombo(playCombo, _allDevices.Where(d => d.Flow == "Render").ToList(), draft.PlaybackEndpointId);
+
+        var recCombo = new ComboBox { Header = "Périphérique micro (Enregistrement, optionnel)", HorizontalAlignment = HorizontalAlignment.Stretch };
+        FillTargetCombo(recCombo, _allDevices.Where(d => d.Flow == "Capture").ToList(), draft.RecordingEndpointId, emptyLabel: "Aucun / Auto");
+
+        var content = new StackPanel { Spacing = 10, MinWidth = 360 };
+        content.Children.Add(nameBox);
+        content.Children.Add(iconCombo);
+        content.Children.Add(modeCombo);
+        content.Children.Add(detectValBox);
+        content.Children.Add(playCombo);
+        content.Children.Add(recCombo);
+
+        var dialog = new ContentDialog
+        {
+            Title = isNew ? "Ajouter un profil de bascule" : $"Modifier « {draft.Name} »",
+            Content = content,
+            PrimaryButtonText = isNew ? "Ajouter" : "Enregistrer",
+            CloseButtonText = "Annuler",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = RootGrid.XamlRoot
+        };
+
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+
+        string chosenName = nameBox.Text?.Trim() ?? string.Empty;
+        string chosenPlayId = GetSelectedComboTag(playCombo);
+        if (string.IsNullOrWhiteSpace(chosenName))
+        {
+            AudioDevice? playDev = _allDevices.FirstOrDefault(d => string.Equals(d.EndpointId, chosenPlayId, StringComparison.OrdinalIgnoreCase));
+            chosenName = playDev?.Name ?? "Profil";
+        }
+
+        draft.Name = chosenName;
+        draft.Icon = GetSelectedComboTag(iconCombo);
+        draft.DetectionMode = GetSelectedComboTag(modeCombo);
+        draft.DetectionValue = detectValBox.Text?.Trim() ?? string.Empty;
+        draft.PlaybackEndpointId = chosenPlayId;
+        draft.RecordingEndpointId = GetSelectedComboTag(recCombo);
+
+        if (isNew)
+        {
+            // Insert before Fallback profile(s) unless this new profile itself is a Fallback
+            int insertIdx = draft.DetectionMode == "Fallback"
+                ? _settings.SwitcherProfiles.Count
+                : _settings.SwitcherProfiles.FindIndex(p => string.Equals(p.DetectionMode, "Fallback", StringComparison.OrdinalIgnoreCase));
+            if (insertIdx < 0) insertIdx = _settings.SwitcherProfiles.Count;
+            _settings.SwitcherProfiles.Insert(insertIdx, draft);
+        }
+
+        SettingsStore.Save(_settings);
+        RenderProfilesListUi();
+        SetStatus(isNew ? $"Profil « {draft.Name} » ajouté." : $"Profil « {draft.Name} » mis à jour.", StatusKind.Success);
+        await RefreshLiveBannerAsync();
+    }
+
+    private static void FillTargetCombo(ComboBox combo, List<AudioDevice> candidates, string selectedEndpointId, string emptyLabel = "Auto (détection)")
     {
         combo.Items.Clear();
-        var autoItem = new ComboBoxItem { Content = "Auto (détection)", Tag = string.Empty };
+        var autoItem = new ComboBoxItem { Content = emptyLabel, Tag = string.Empty };
         combo.Items.Add(autoItem);
 
         ComboBoxItem toSelect = autoItem;
@@ -1332,31 +1672,39 @@ public sealed partial class MainWindow : Window
         combo.SelectedItem = toSelect;
     }
 
-    private void ProfileTargetCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_suppressUiEvents) return;
-
-        _settings.Profiles.PixelPlaybackId = GetSelectedComboTag(PixelPlayCombo);
-        _settings.Profiles.PixelRecordingId = GetSelectedComboTag(PixelRecCombo);
-        _settings.Profiles.RazerPlaybackId = GetSelectedComboTag(RazerPlayCombo);
-        _settings.Profiles.RazerRecordingId = GetSelectedComboTag(RazerRecCombo);
-        _settings.Profiles.QuestPlaybackId = GetSelectedComboTag(QuestPlayCombo);
-        _settings.Profiles.QuestRecordingId = GetSelectedComboTag(QuestRecCombo);
-        _settings.Profiles.ScreenPlaybackId = GetSelectedComboTag(ScreenPlayCombo);
-        SettingsStore.Save(_settings);
-
-        SetStatus("Cibles des profils enregistrées.", StatusKind.Info);
-        _ = RefreshLiveBannerAsync();
-    }
-
     private void ResetProfilesButton_Click(object sender, RoutedEventArgs e)
     {
-        _settings.Profiles = new ProfileTargets();
+        _settings.SwitcherProfiles = SettingsStore.CreateDefaultProfiles();
+        _settings.PriorityMode = "LastConnected";
         SettingsStore.Save(_settings);
-        PopulateProfileTargetCombos();
-        SetStatus("Profils réinitialisés en détection automatique.", StatusKind.Info);
+
+        _suppressUiEvents = true;
+        SelectComboByTag(PriorityModeComboBox, _settings.PriorityMode);
+        _suppressUiEvents = false;
+
+        RenderProfilesListUi();
+        SetStatus("Profils et priorités réinitialisés par défaut.", StatusKind.Info);
         _ = RefreshLiveBannerAsync();
     }
+
+    private static string GetProfileIconGlyph(string? icon) => icon switch
+    {
+        "Earbuds" => "\uE7F6",
+        "Vr" => "\uEC94",
+        "Monitor" => "\uE7F4",
+        "Speaker" => "\uE767",
+        "Mic" => "\uE720",
+        _ => "\uE95B"
+    };
+
+    private static string FormatDetectionSummary(SwitcherProfile p) => p.DetectionMode switch
+    {
+        "Bluetooth" => string.IsNullOrWhiteSpace(p.DetectionValue) ? "Bluetooth" : $"Bluetooth · {p.DetectionValue}",
+        "Process" => string.IsNullOrWhiteSpace(p.DetectionValue) ? "Processus actif" : $"Processus · {p.DetectionValue}",
+        "RazerHid" => "Dongle Razer HID (2,4 GHz)",
+        "Fallback" => "Sortie de repli",
+        _ => "Présence audio Windows"
+    };
 
     private void OpenDataDirButton_Click(object sender, RoutedEventArgs e)
     {

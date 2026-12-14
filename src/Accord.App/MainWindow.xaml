@@ -49,7 +49,7 @@
                         VerticalAlignment="Center">
                         <TextBlock
                             x:Name="VersionPillText"
-                            Text="v2.1.0"
+                            Text="v2.2.0"
                             FontSize="11"
                             FontWeight="Medium"
                             Typography.NumeralAlignment="Tabular" />
@@ -156,119 +156,8 @@
                             MaxWidth="225" />
                     </StackPanel>
 
-                    <!-- Center: 4 interactive profile pills -->
-                    <Grid Grid.Column="1" VerticalAlignment="Center" ColumnSpacing="8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-
-                        <Button
-                            x:Name="PixelProfileButton"
-                            Grid.Column="0"
-                            Click="ProfileButton_Click"
-                            ClickMode="Release"
-                            Tag="Pixel"
-                            HorizontalAlignment="Stretch"
-                            HorizontalContentAlignment="Stretch"
-                            Padding="10,8"
-                            CornerRadius="6"
-                            BorderThickness="1">
-                            <Grid ColumnSpacing="7">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <FontIcon Glyph="&#xE7F6;" FontSize="15" VerticalAlignment="Center" />
-                                <StackPanel Grid.Column="1" Spacing="1">
-                                    <TextBlock Text="Pixel Buds" FontSize="12.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                                    <TextBlock x:Name="PixelProfileSub" Text="Bluetooth" FontSize="11" TextTrimming="CharacterEllipsis" />
-                                </StackPanel>
-                                <Ellipse x:Name="PixelProfileDot" Grid.Column="2" Width="8" Height="8" VerticalAlignment="Center" />
-                            </Grid>
-                        </Button>
-
-                        <Button
-                            x:Name="RazerProfileButton"
-                            Grid.Column="1"
-                            Click="ProfileButton_Click"
-                            ClickMode="Release"
-                            Tag="Razer"
-                            HorizontalAlignment="Stretch"
-                            HorizontalContentAlignment="Stretch"
-                            Padding="10,8"
-                            CornerRadius="6"
-                            BorderThickness="1">
-                            <Grid ColumnSpacing="7">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <FontIcon Glyph="&#xE95B;" FontSize="15" VerticalAlignment="Center" />
-                                <StackPanel Grid.Column="1" Spacing="1">
-                                    <TextBlock Text="Razer" FontSize="12.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                                    <TextBlock x:Name="RazerProfileSub" Text="2,4 GHz HID" FontSize="11" TextTrimming="CharacterEllipsis" />
-                                </StackPanel>
-                                <Ellipse x:Name="RazerProfileDot" Grid.Column="2" Width="8" Height="8" VerticalAlignment="Center" />
-                            </Grid>
-                        </Button>
-
-                        <Button
-                            x:Name="QuestProfileButton"
-                            Grid.Column="2"
-                            Click="ProfileButton_Click"
-                            ClickMode="Release"
-                            Tag="Quest"
-                            HorizontalAlignment="Stretch"
-                            HorizontalContentAlignment="Stretch"
-                            Padding="10,8"
-                            CornerRadius="6"
-                            BorderThickness="1">
-                            <Grid ColumnSpacing="7">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <FontIcon Glyph="&#xEC94;" FontSize="15" VerticalAlignment="Center" />
-                                <StackPanel Grid.Column="1" Spacing="1">
-                                    <TextBlock Text="Quest" FontSize="12.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                                    <TextBlock x:Name="QuestProfileSub" Text="Quest Link" FontSize="11" TextTrimming="CharacterEllipsis" />
-                                </StackPanel>
-                                <Ellipse x:Name="QuestProfileDot" Grid.Column="2" Width="8" Height="8" VerticalAlignment="Center" />
-                            </Grid>
-                        </Button>
-
-                        <Button
-                            x:Name="ScreenProfileButton"
-                            Grid.Column="3"
-                            Click="ProfileButton_Click"
-                            ClickMode="Release"
-                            Tag="Screen"
-                            HorizontalAlignment="Stretch"
-                            HorizontalContentAlignment="Stretch"
-                            Padding="10,8"
-                            CornerRadius="6"
-                            BorderThickness="1">
-                            <Grid ColumnSpacing="7">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <FontIcon Glyph="&#xE7F4;" FontSize="15" VerticalAlignment="Center" />
-                                <StackPanel Grid.Column="1" Spacing="1">
-                                    <TextBlock Text="Écran" FontSize="12.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                                    <TextBlock x:Name="ScreenProfileSub" Text="Sortie de repli" FontSize="11" TextTrimming="CharacterEllipsis" />
-                                </StackPanel>
-                                <Ellipse x:Name="ScreenProfileDot" Grid.Column="2" Width="8" Height="8" VerticalAlignment="Center" />
-                            </Grid>
-                        </Button>
-                    </Grid>
+                    <!-- Center: Dynamic interactive profile pills (ordered by priority) -->
+                    <Grid x:Name="ProfilePillsGrid" Grid.Column="1" VerticalAlignment="Center" ColumnSpacing="8" />
 
                     <!-- Right: Manual override reset + Auto-switch ToggleSwitch -->
                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Spacing="10">
@@ -862,6 +751,25 @@
                                             </ComboBox>
                                         </Grid>
 
+                                        <Grid ColumnSpacing="10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel VerticalAlignment="Center" Spacing="2">
+                                                <TextBlock Text="Règle de priorité" FontSize="13" FontWeight="Medium" />
+                                                <TextBlock x:Name="OptPriorityDesc" Text="Comportement quand plusieurs appareils sont actifs" FontSize="11.5" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                            <ComboBox
+                                                x:Name="PriorityModeComboBox"
+                                                Grid.Column="1"
+                                                Width="168"
+                                                SelectionChanged="PriorityModeComboBox_SelectionChanged">
+                                                <ComboBoxItem Content="Dernier connecté" Tag="LastConnected" />
+                                                <ComboBoxItem Content="Priorité stricte" Tag="Strict" />
+                                            </ComboBox>
+                                        </Grid>
+
                                         <Border x:Name="OptProfileDivider" Height="1" Margin="0,2" />
 
                                         <Expander
@@ -871,27 +779,41 @@
                                             IsExpanded="False">
                                             <Expander.Header>
                                                 <StackPanel Spacing="2" Margin="0,6">
-                                                    <TextBlock Text="Cibles des profils (optionnel)" FontSize="13" FontWeight="Medium" />
-                                                    <TextBlock x:Name="OptProfileSummaryDesc" Text="Par défaut : détection auto Pixel Buds, Razer HID, Quest Link et Philips Evnia" FontSize="11.5" TextWrapping="Wrap" />
+                                                    <TextBlock Text="Profils et ordre de priorité" FontSize="13" FontWeight="Medium" />
+                                                    <TextBlock x:Name="OptProfileSummaryDesc" Text="Quest › Pixel Buds › Razer › Écran" FontSize="11.5" TextWrapping="Wrap" />
                                                 </StackPanel>
                                             </Expander.Header>
                                             <StackPanel Spacing="10">
-                                                <ComboBox x:Name="PixelPlayCombo" Header="Pixel Buds — Sortie" HorizontalAlignment="Stretch" SelectionChanged="ProfileTargetCombo_SelectionChanged" />
-                                                <ComboBox x:Name="PixelRecCombo" Header="Pixel Buds — Micro" HorizontalAlignment="Stretch" SelectionChanged="ProfileTargetCombo_SelectionChanged" />
-                                                <ComboBox x:Name="RazerPlayCombo" Header="Razer — Sortie" HorizontalAlignment="Stretch" SelectionChanged="ProfileTargetCombo_SelectionChanged" />
-                                                <ComboBox x:Name="RazerRecCombo" Header="Razer — Micro" HorizontalAlignment="Stretch" SelectionChanged="ProfileTargetCombo_SelectionChanged" />
-                                                <ComboBox x:Name="QuestPlayCombo" Header="Quest (VR) — Sortie" HorizontalAlignment="Stretch" SelectionChanged="ProfileTargetCombo_SelectionChanged" />
-                                                <ComboBox x:Name="QuestRecCombo" Header="Quest (VR) — Micro" HorizontalAlignment="Stretch" SelectionChanged="ProfileTargetCombo_SelectionChanged" />
-                                                <ComboBox x:Name="ScreenPlayCombo" Header="Écran — Sortie de repli" HorizontalAlignment="Stretch" SelectionChanged="ProfileTargetCombo_SelectionChanged" />
-                                                <Button
-                                                    x:Name="ResetProfilesButton"
-                                                    Click="ResetProfilesButton_Click"
-                                                    ClickMode="Release"
-                                                    HorizontalAlignment="Right"
-                                                    Padding="10,5"
-                                                    CornerRadius="6"
-                                                    FontSize="12"
-                                                    Content="Réinitialiser en détection auto" />
+                                                <StackPanel x:Name="ProfilesListPanel" Spacing="6" />
+                                                <Grid ColumnSpacing="8" Margin="0,2,0,0">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <Button
+                                                        x:Name="AddProfileButton"
+                                                        Grid.Column="0"
+                                                        Click="AddProfileButton_Click"
+                                                        ClickMode="Release"
+                                                        HorizontalAlignment="Stretch"
+                                                        Padding="10,6"
+                                                        CornerRadius="6">
+                                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                                            <FontIcon Glyph="&#xE710;" FontSize="12" />
+                                                            <TextBlock Text="Ajouter un profil" FontSize="12.5" FontWeight="Medium" />
+                                                        </StackPanel>
+                                                    </Button>
+                                                    <Button
+                                                        x:Name="ResetProfilesButton"
+                                                        Grid.Column="1"
+                                                        Click="ResetProfilesButton_Click"
+                                                        ClickMode="Release"
+                                                        Padding="10,6"
+                                                        CornerRadius="6"
+                                                        FontSize="12"
+                                                        ToolTipService.ToolTip="Restaurer les 4 profils par défaut"
+                                                        Content="Défaut" />
+                                                </Grid>
                                             </StackPanel>
                                         </Expander>
                                     </StackPanel>

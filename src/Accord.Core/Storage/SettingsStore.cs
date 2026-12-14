@@ -17,18 +17,102 @@ public static class SettingsStore
         try
         {
             string path = AppPaths.SettingsPath;
-            if (!File.Exists(path)) return new AppSettings();
-            string json = File.ReadAllText(path, Encoding.UTF8);
-            AppSettings? loaded = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions);
-            if (loaded is null) return new AppSettings();
-            loaded.Profiles ??= new ProfileTargets();
-            loaded.PollIntervalSeconds = Math.Clamp(loaded.PollIntervalSeconds, 1, 15);
-            return loaded;
+            AppSettings settings;
+            if (!File.Exists(path))
+            {
+                settings = new AppSettings();
+            }
+            else
+            {
+                string json = File.ReadAllText(path, Encoding.UTF8);
+                settings = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions) ?? new AppSettings();
+            }
+
+            settings.Profiles ??= new ProfileTargets();
+            settings.SwitcherProfiles ??= new List<SwitcherProfile>();
+            settings.PollIntervalSeconds = Math.Clamp(settings.PollIntervalSeconds, 1, 15);
+            if (!string.Equals(settings.PriorityMode, "Strict", StringComparison.OrdinalIgnoreCase))
+            {
+                settings.PriorityMode = "LastConnected";
+            }
+
+            if (settings.SwitcherProfiles.Count == 0)
+            {
+                settings.SwitcherProfiles = CreateDefaultProfiles(settings.Profiles);
+            }
+
+            return settings;
         }
         catch
         {
-            return new AppSettings();
+            var fallback = new AppSettings();
+            fallback.SwitcherProfiles = CreateDefaultProfiles(fallback.Profiles);
+            return fallback;
         }
+    }
+
+    public static List<SwitcherProfile> CreateDefaultProfiles(ProfileTargets? legacy = null)
+    {
+        legacy ??= new ProfileTargets();
+        return
+        [
+            new SwitcherProfile
+            {
+                Id = "quest",
+                Name = "Quest",
+                Icon = "Vr",
+                DetectionMode = "Process",
+                DetectionValue = "OculusDash",
+                PlaybackEndpointId = legacy.QuestPlaybackId ?? string.Empty,
+                RecordingEndpointId = legacy.QuestRecordingId ?? string.Empty,
+                PlaybackPattern = "*Oculus Virtual Audio*;*Quest*",
+                PlaybackExclude = "*Hands-Free*",
+                RecordingPattern = "*Oculus Virtual Audio*;*Quest*",
+                Enabled = true
+            },
+            new SwitcherProfile
+            {
+                Id = "pixel",
+                Name = "Pixel Buds",
+                Icon = "Earbuds",
+                DetectionMode = "Bluetooth",
+                DetectionValue = "Pixel Buds",
+                PlaybackEndpointId = legacy.PixelPlaybackId ?? string.Empty,
+                RecordingEndpointId = legacy.PixelRecordingId ?? string.Empty,
+                PlaybackPattern = "*Pixel Buds*",
+                PlaybackExclude = "*Hands-Free*",
+                RecordingPattern = "*Pixel Buds*",
+                Enabled = true
+            },
+            new SwitcherProfile
+            {
+                Id = "razer",
+                Name = "Razer",
+                Icon = "Headset",
+                DetectionMode = "RazerHid",
+                DetectionValue = string.Empty,
+                PlaybackEndpointId = legacy.RazerPlaybackId ?? string.Empty,
+                RecordingEndpointId = legacy.RazerRecordingId ?? string.Empty,
+                PlaybackPattern = "*BlackShark*;*Razer*",
+                PlaybackExclude = "*Chat*;*Hands-Free*",
+                RecordingPattern = "*BlackShark*;*Razer*",
+                Enabled = true
+            },
+            new SwitcherProfile
+            {
+                Id = "screen",
+                Name = "Écran",
+                Icon = "Monitor",
+                DetectionMode = "Fallback",
+                DetectionValue = string.Empty,
+                PlaybackEndpointId = legacy.ScreenPlaybackId ?? string.Empty,
+                RecordingEndpointId = string.Empty,
+                PlaybackPattern = "*Evnia*;*Philips*",
+                PlaybackExclude = string.Empty,
+                RecordingPattern = string.Empty,
+                Enabled = true
+            }
+        ];
     }
 
     public static void Save(AppSettings settings)
