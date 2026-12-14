@@ -11,12 +11,13 @@ namespace Accord.Core.Ipc;
 public sealed class AdminRequest
 {
     public string RequestId { get; set; } = Guid.NewGuid().ToString("N");
-    public string Action { get; set; } = string.Empty; // "Ping", "Rename", "RestoreSingle", "RestoreAll", "SetBootRestore", "Shutdown"
+    public string Action { get; set; } = string.Empty; // "Ping", "Rename", "RestoreSingle", "RestoreAll", "RenameHardware", "RestoreHardware", "SetBootRestore", "Shutdown"
     public string Flow { get; set; } = string.Empty;
     public string DeviceId { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
     public DeviceBackup? Backup { get; set; }
+    public HardwareDeviceBackup? HardwareBackup { get; set; }
     public bool Enabled { get; set; }
 }
 

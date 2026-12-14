@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using Accord.Core.Audio;
+using Accord.Core.Hardware;
 using Accord.Core.Models;
 using Accord.Core.SystemIntegration;
 
@@ -161,6 +162,28 @@ public sealed class AdminClient : IDisposable
                             : $"{res.Applied} restauré(s), {res.Failed} échec(s)."
                     };
                 }
+
+                case "RenameHardware":
+                    DeviceContainerService.RenameContainer(req.DeviceId, req.Name);
+                    return new AdminResponse
+                    {
+                        RequestId = req.RequestId,
+                        Success = true,
+                        Message = $"Périphérique renommé : {req.Name}"
+                    };
+
+                case "RestoreHardware":
+                    if (req.HardwareBackup is null)
+                    {
+                        return new AdminResponse { RequestId = req.RequestId, Success = false, Message = "Sauvegarde matériel manquante." };
+                    }
+                    DeviceContainerService.RestoreContainer(req.HardwareBackup);
+                    return new AdminResponse
+                    {
+                        RequestId = req.RequestId,
+                        Success = true,
+                        Message = $"Périphérique restauré : {req.HardwareBackup.SavedDisplayName}"
+                    };
 
                 case "SetBootRestore":
                     ScheduledTaskManager.SetBootRestoreEnabled(req.Enabled);

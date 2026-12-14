@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.3.0 — 2026-12-14
+
+### Nouveautés
+- **Nouvel onglet « Périphériques » (Périphériques et imprimantes / Bluetooth et appareils)** :
+  - Liste directement tous les conteneurs matériels Windows via `cfgmgr32.dll` (`DevGetObjects`) : claviers (`Berserker`, `Libz`), écrans (`Generic Monitor`), manettes (`Xbox Wireless Controller`), souris, lecteurs de cartes USB, hubs, etc.
+  - Renommage natif (`DEVPKEY_DeviceContainer_FriendlyName` + `Enum\...\FriendlyName`) via `Accord.Admin` **sans coupure audio**, avec sauvegarde automatique du nom d'origine (`Accord.devices.backup.json`) et restauration en un clic.
+
 ## 2.2.0 — 2026-12-14
 
 ### Nouveautés

@@ -34,7 +34,8 @@ public sealed partial class MainWindow : Window
 
     private AppSettings _settings = new();
     private List<AudioDevice> _allDevices = new();
-    private string _activeFlow = "Render";
+    private List<HardwareDevice> _allHardwareDevices = new();
+    private string _activeFlow = "Render"; // "Render" | "Capture" | "Hardware"
     private string? _selectedDeviceKey;
     private string? _pressedDeviceKey;
     private bool _suppressUiEvents;
@@ -336,18 +337,45 @@ public sealed partial class MainWindow : Window
     private void StyleFlowTabs(ThemePalette p)
     {
         bool playActive = _activeFlow == "Render";
+        bool recActive = _activeFlow == "Capture";
+        bool hwActive = _activeFlow == "Hardware";
+
         PlaybackTabButton.Background = playActive ? p.CardBackground : new SolidColorBrush(Colors.Transparent);
-        RecordingTabButton.Background = !playActive ? p.CardBackground : new SolidColorBrush(Colors.Transparent);
+        RecordingTabButton.Background = recActive ? p.CardBackground : new SolidColorBrush(Colors.Transparent);
+        HardwareTabButton.Background = hwActive ? p.CardBackground : new SolidColorBrush(Colors.Transparent);
 
         PlaybackCountBadge.Background = playActive ? p.AccentSoftBackground : p.NeutralPillBackground;
         PlaybackCountText.Foreground = playActive ? p.AccentText : p.NeutralPillForeground;
 
-        RecordingCountBadge.Background = !playActive ? p.AccentSoftBackground : p.NeutralPillBackground;
-        RecordingCountText.Foreground = !playActive ? p.AccentText : p.NeutralPillForeground;
+        RecordingCountBadge.Background = recActive ? p.AccentSoftBackground : p.NeutralPillBackground;
+        RecordingCountText.Foreground = recActive ? p.AccentText : p.NeutralPillForeground;
+
+        HardwareCountBadge.Background = hwActive ? p.AccentSoftBackground : p.NeutralPillBackground;
+        HardwareCountText.Foreground = hwActive ? p.AccentText : p.NeutralPillForeground;
+
+        AudioFiltersPanel.Visibility = hwActive ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void UpdateInspectorTheme(ThemePalette p)
     {
+        if (_activeFlow == "Hardware")
+        {
+            HardwareDevice? hw = GetSelectedHardwareDevice();
+            if (hw is null) return;
+
+            InspectorIconTile.Background = hw.IsConnected ? p.IconTileSelectedBackground : p.IconTileBackground;
+            InspectorDeviceIcon.Foreground = hw.IsConnected ? p.AccentText : p.TextPrimary;
+            InspectorFlowPill.Background = p.NeutralPillBackground;
+            InspectorFlowText.Foreground = p.NeutralPillForeground;
+
+            ApplyStatePillStyle(InspectorStatePill, InspectorStateText,
+                hw.IsConnected ? AudioDevice.StateActive : AudioDevice.StateUnplugged, p);
+
+            BackupStatusIcon.Foreground = hw.HasBackup ? p.SuccessForeground : p.TextMuted;
+            BackupStatusText.Foreground = hw.HasBackup ? p.TextPrimary : p.TextSecondary;
+            return;
+        }
+
         AudioDevice? selected = GetSelectedDevice();
         if (selected is null) return;
 
@@ -390,10 +418,11 @@ public sealed partial class MainWindow : Window
         try
         {
             _allDevices = AudioRegistryService.LoadAllDevices();
+            _allHardwareDevices = DeviceContainerService.LoadAllDevices();
         }
         catch (Exception ex)
         {
-            SetStatus($"Erreur de lecture audio : {ex.Message}", StatusKind.Error);
+            SetStatus($"Erreur de lecture : {ex.Message}", StatusKind.Error);
             return;
         }
 
@@ -401,8 +430,11 @@ public sealed partial class MainWindow : Window
         int recCount = _allDevices.Count(d => d.Flow == "Capture");
         PlaybackCountText.Text = playCount.ToString();
         RecordingCountText.Text = recCount.ToString();
+        HardwareCountText.Text = _allHardwareDevices.Count.ToString();
 
-        TotalDevicesStatusText.Text = $"{_allDevices.Count} appareils lus";
+        TotalDevicesStatusText.Text = _activeFlow == "Hardware"
+            ? $"{_allHardwareDevices.Count} périphériques"
+            : $"{_allDevices.Count} appareils audio";
         UpdateBackupSummary();
         RenderProfilesListUi();
 
@@ -444,6 +476,12 @@ public sealed partial class MainWindow : Window
     private void RenderDeviceList()
     {
         ThemePalette p = ThemePalette.For(RootGrid.ActualTheme);
+        if (_activeFlow == "Hardware")
+        {
+            RenderHardwareDeviceList(p);
+            return;
+        }
+
         List<AudioDevice> items = GetFilteredDevices();
 
         FilteredCountHint.Text = items.Count <= 1 ? $"{items.Count} affiché" : $"{items.Count} affichés";
@@ -629,13 +667,185 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void RenderHardwareDeviceList(ThemePalette p)
+    {
+        string query = SearchBox.Text?.Trim() ?? string.Empty;
+        var items = _allHardwareDevices.Where(d =>
+            string.IsNullOrEmpty(query) ||
+            d.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+            d.CategoryLabel.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+            d.PrimaryInstanceSummary.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        FilteredCountHint.Text = items.Count <= 1 ? $"{items.Count} affiché" : $"{items.Count} affichés";
+        TotalDevicesStatusText.Text = $"{_allHardwareDevices.Count} périphériques";
+        DeviceListPanel.Children.Clear();
+
+        if (items.Count == 0)
+        {
+            DeviceListPanel.Children.Add(new TextBlock
+            {
+                Text = "Aucun périphérique ne correspond à la recherche.",
+                Foreground = p.TextMuted,
+                FontSize = 13,
+                Margin = new Thickness(8, 24, 8, 24),
+                HorizontalAlignment = HorizontalAlignment.Center
+            });
+            return;
+        }
+
+        if (string.IsNullOrEmpty(_selectedDeviceKey) || !items.Any(d => HardwareKey(d) == _selectedDeviceKey))
+        {
+            _selectedDeviceKey = HardwareKey(items[0]);
+        }
+
+        foreach (HardwareDevice device in items)
+        {
+            string key = HardwareKey(device);
+            bool isSelected = key == _selectedDeviceKey;
+
+            var card = new Border
+            {
+                CornerRadius = new CornerRadius(6),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(12, 10, 12, 10),
+                Background = isSelected ? p.ItemSelectedBackground : p.ItemBackground,
+                BorderBrush = isSelected ? p.ItemSelectedBorder : p.CardBorder,
+                Tag = key
+            };
+
+            card.PointerEntered += (_, _) =>
+            {
+                if (_selectedDeviceKey != key) card.Background = ThemePalette.For(RootGrid.ActualTheme).ItemHoverBackground;
+            };
+            card.PointerExited += (_, _) =>
+            {
+                ThemePalette cur = ThemePalette.For(RootGrid.ActualTheme);
+                card.Background = _selectedDeviceKey == key ? cur.ItemSelectedBackground : cur.ItemBackground;
+            };
+            card.PointerPressed += (_, args) =>
+            {
+                if (args.GetCurrentPoint(card).Properties.IsLeftButtonPressed) _pressedDeviceKey = key;
+            };
+            card.PointerReleased += (_, _) =>
+            {
+                if (_pressedDeviceKey == key)
+                {
+                    _pressedDeviceKey = null;
+                    if (_selectedDeviceKey != key)
+                    {
+                        _selectedDeviceKey = key;
+                        RenderDeviceList();
+                        LoadSelectedDeviceIntoInspector();
+                    }
+                }
+            };
+
+            var rowGrid = new Grid { ColumnSpacing = 12 };
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var iconTile = new Border
+            {
+                Width = 34,
+                Height = 34,
+                CornerRadius = new CornerRadius(6),
+                Background = isSelected ? p.IconTileSelectedBackground : p.IconTileBackground,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            iconTile.Child = new FontIcon
+            {
+                Glyph = GetHardwareGlyph(device),
+                FontSize = 15,
+                Foreground = isSelected ? p.AccentText : p.TextPrimary
+            };
+            Grid.SetColumn(iconTile, 0);
+            rowGrid.Children.Add(iconTile);
+
+            var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
+            textStack.Children.Add(new TextBlock
+            {
+                Text = device.DisplayName,
+                FontSize = 13.5,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Foreground = p.TextPrimary,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            textStack.Children.Add(new TextBlock
+            {
+                Text = device.CategoryLabel,
+                FontSize = 12,
+                Foreground = p.TextSecondary,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            Grid.SetColumn(textStack, 1);
+            rowGrid.Children.Add(textStack);
+
+            var badges = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+
+            if (device.HasBackup)
+            {
+                var bkpPill = new Border
+                {
+                    CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(6, 2, 6, 2),
+                    Background = p.NeutralPillBackground
+                };
+                var bkpStack = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+                bkpStack.Children.Add(new FontIcon { Glyph = "\uE74E", FontSize = 10, Foreground = p.TextMuted });
+                bkpStack.Children.Add(new TextBlock { Text = "Sauvé", FontSize = 11, Foreground = p.NeutralPillForeground });
+                bkpPill.Child = bkpStack;
+                badges.Children.Add(bkpPill);
+            }
+
+            var statePill = new Border
+            {
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(8, 2, 8, 2),
+                MinWidth = 78
+            };
+            var stateText = new TextBlock
+            {
+                Text = device.StateLabel,
+                FontSize = 11,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+            ApplyStatePillStyle(statePill, stateText, device.IsConnected ? AudioDevice.StateActive : AudioDevice.StateUnplugged, p);
+            statePill.Child = stateText;
+            badges.Children.Add(statePill);
+
+            Grid.SetColumn(badges, 2);
+            rowGrid.Children.Add(badges);
+
+            card.Child = rowGrid;
+            DeviceListPanel.Children.Add(card);
+        }
+    }
+
     private AudioDevice? GetSelectedDevice() =>
-        string.IsNullOrEmpty(_selectedDeviceKey)
+        _activeFlow == "Hardware" || string.IsNullOrEmpty(_selectedDeviceKey)
             ? null
             : _allDevices.FirstOrDefault(d => DeviceKey(d) == _selectedDeviceKey);
 
+    private HardwareDevice? GetSelectedHardwareDevice() =>
+        _activeFlow != "Hardware" || string.IsNullOrEmpty(_selectedDeviceKey)
+            ? null
+            : _allHardwareDevices.FirstOrDefault(d => HardwareKey(d) == _selectedDeviceKey);
+
     private void LoadSelectedDeviceIntoInspector()
     {
+        if (_activeFlow == "Hardware")
+        {
+            LoadSelectedHardwareIntoInspector();
+            return;
+        }
+
+        SetDefaultButton.Visibility = Visibility.Visible;
+        DescriptionTextBox.Visibility = Visibility.Visible;
+        PreviewBox.Visibility = Visibility.Visible;
+        NameTextBox.Header = "Nom";
+
         AudioDevice? device = GetSelectedDevice();
         if (device is null)
         {
@@ -683,6 +893,63 @@ public sealed partial class MainWindow : Window
 
             DeviceGuidText.Text = device.Id;
             ToolTipService.SetToolTip(DeviceGuidText, device.EndpointId);
+            RenameShieldIcon.Visibility = _adminClient.IsSessionActive ? Visibility.Collapsed : Visibility.Visible;
+        }
+        finally
+        {
+            _suppressUiEvents = false;
+        }
+
+        UpdateInspectorTheme(ThemePalette.For(RootGrid.ActualTheme));
+    }
+
+    private void LoadSelectedHardwareIntoInspector()
+    {
+        HardwareDevice? device = GetSelectedHardwareDevice();
+        if (device is null)
+        {
+            InspectorEmptyState.Visibility = Visibility.Visible;
+            InspectorContentScroll.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        InspectorEmptyState.Visibility = Visibility.Collapsed;
+        InspectorContentScroll.Visibility = Visibility.Visible;
+
+        SetDefaultButton.Visibility = Visibility.Collapsed;
+        DescriptionTextBox.Visibility = Visibility.Collapsed;
+        PreviewBox.Visibility = Visibility.Collapsed;
+        NameTextBox.Header = "Nom dans Windows (Périphériques et imprimantes)";
+
+        _suppressUiEvents = true;
+        try
+        {
+            InspectorDeviceIcon.Glyph = GetHardwareGlyph(device);
+            InspectorHeaderTitle.Text = device.DisplayName;
+            InspectorFlowText.Text = device.CategoryLabel;
+            InspectorStateText.Text = device.StateLabel;
+
+            NameTextBox.Text = device.DisplayName;
+
+            HardwareDeviceBackup? bkp = DeviceContainerService.FindBackup(device.ContainerId);
+            device.HasBackup = bkp is not null;
+            RestoreButton.IsEnabled = bkp is not null && !_isBusy;
+            BackupButton.IsEnabled = !_isBusy;
+            RenameButton.IsEnabled = !_isBusy;
+
+            if (bkp is not null)
+            {
+                BackupStatusIcon.Glyph = "\uE73E";
+                BackupStatusText.Text = $"Nom d'origine sauvé : {bkp.SavedDisplayName}";
+            }
+            else
+            {
+                BackupStatusIcon.Glyph = "\uE946";
+                BackupStatusText.Text = "Sauvegarde auto au 1er renommage.";
+            }
+
+            DeviceGuidText.Text = device.ContainerId;
+            ToolTipService.SetToolTip(DeviceGuidText, $"{device.ContainerId}\n{device.PrimaryInstanceSummary}");
             RenameShieldIcon.Visibility = _adminClient.IsSessionActive ? Visibility.Collapsed : Visibility.Visible;
         }
         finally
@@ -1047,6 +1314,12 @@ public sealed partial class MainWindow : Window
 
     private async void RenameButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_activeFlow == "Hardware")
+        {
+            await RenameSelectedHardwareAsync();
+            return;
+        }
+
         AudioDevice? device = GetSelectedDevice();
         if (device is null) return;
 
@@ -1092,8 +1365,79 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private async Task RenameSelectedHardwareAsync()
+    {
+        HardwareDevice? device = GetSelectedHardwareDevice();
+        if (device is null) return;
+
+        string newName = NameTextBox.Text?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(newName))
+        {
+            SetStatus("Indiquez un nom avant de renommer.", StatusKind.Warning);
+            NameTextBox.Focus(FocusState.Programmatic);
+            return;
+        }
+
+        // Automatically capture original name backup on first rename so user can always restore!
+        if (!device.HasBackup)
+        {
+            try
+            {
+                DeviceContainerService.SaveBackup(DeviceContainerService.CaptureSnapshot(device));
+            }
+            catch { }
+        }
+
+        SetBusy(true, $"Renommage de {device.DisplayName}...");
+        try
+        {
+            AdminResponse resp = await _adminClient.ExecuteAsync(new AdminRequest
+            {
+                Action = "RenameHardware",
+                DeviceId = device.ContainerId,
+                Name = newName
+            });
+
+            if (resp.Success)
+            {
+                SetStatus($"{resp.Message}. Actualisez « Périphériques et imprimantes » (F5) pour voir le nouveau nom.", StatusKind.Success);
+                ReloadDevices(keepSelection: true);
+            }
+            else
+            {
+                SetStatus($"Échec du renommage : {resp.Message}", StatusKind.Error);
+            }
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Échec du renommage : {ex.Message}", StatusKind.Error);
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
     private void BackupButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_activeFlow == "Hardware")
+        {
+            HardwareDevice? hw = GetSelectedHardwareDevice();
+            if (hw is null) return;
+            try
+            {
+                HardwareDeviceBackup snap = DeviceContainerService.CaptureSnapshot(hw);
+                DeviceContainerService.SaveBackup(snap);
+                SetStatus($"Sauvegarde enregistrée : {snap.SavedDisplayName}.", StatusKind.Success);
+                ReloadDevices(keepSelection: true);
+            }
+            catch (Exception ex)
+            {
+                SetStatus($"Échec de la sauvegarde : {ex.Message}", StatusKind.Error);
+            }
+            return;
+        }
+
         AudioDevice? device = GetSelectedDevice();
         if (device is null) return;
 
@@ -1112,6 +1456,12 @@ public sealed partial class MainWindow : Window
 
     private async void RestoreButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_activeFlow == "Hardware")
+        {
+            await RestoreSelectedHardwareAsync();
+            return;
+        }
+
         AudioDevice? device = GetSelectedDevice();
         if (device is null) return;
 
@@ -1164,8 +1514,72 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private async Task RestoreSelectedHardwareAsync()
+    {
+        HardwareDevice? device = GetSelectedHardwareDevice();
+        if (device is null) return;
+
+        HardwareDeviceBackup? bkp = DeviceContainerService.FindBackup(device.ContainerId);
+        if (bkp is null)
+        {
+            SetStatus("Aucune sauvegarde pour ce périphérique.", StatusKind.Warning);
+            return;
+        }
+
+        var dialog = new ContentDialog
+        {
+            Title = "Restaurer le nom d'origine",
+            Content = $"Restaurer « {bkp.SavedDisplayName} » pour ce périphérique Windows ?",
+            PrimaryButtonText = "Restaurer",
+            CloseButtonText = "Annuler",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = RootGrid.XamlRoot
+        };
+
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+
+        SetBusy(true, $"Restauration de {bkp.SavedDisplayName}...");
+        try
+        {
+            AdminResponse resp = await _adminClient.ExecuteAsync(new AdminRequest
+            {
+                Action = "RestoreHardware",
+                HardwareBackup = bkp
+            });
+
+            if (resp.Success)
+            {
+                SetStatus(resp.Message, StatusKind.Success);
+                ReloadDevices(keepSelection: true);
+            }
+            else
+            {
+                SetStatus($"Échec de la restauration : {resp.Message}", StatusKind.Error);
+            }
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Échec de la restauration : {ex.Message}", StatusKind.Error);
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
     private void CopyGuidButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_activeFlow == "Hardware")
+        {
+            HardwareDevice? hw = GetSelectedHardwareDevice();
+            if (hw is null) return;
+            var hdp = new DataPackage();
+            hdp.SetText(hw.ContainerId);
+            Clipboard.SetContent(hdp);
+            SetStatus($"Identifiant copié : {hw.ContainerId}", StatusKind.Info);
+            return;
+        }
+
         AudioDevice? device = GetSelectedDevice();
         if (device is null) return;
 
@@ -1774,7 +2188,9 @@ public sealed partial class MainWindow : Window
         RenameProgressRing.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         RenameButton.IsEnabled = !busy;
         BackupButton.IsEnabled = !busy;
-        RestoreButton.IsEnabled = !busy && (GetSelectedDevice()?.HasBackup == true);
+        RestoreButton.IsEnabled = !busy && (_activeFlow == "Hardware"
+            ? GetSelectedHardwareDevice()?.HasBackup == true
+            : GetSelectedDevice()?.HasBackup == true);
         RestoreAllNowButton.IsEnabled = !busy;
         BootRestoreToggle.IsEnabled = !busy;
         UpdateAdminSessionBadge();
@@ -1799,6 +2215,21 @@ public sealed partial class MainWindow : Window
     }
 
     private static string DeviceKey(AudioDevice d) => $"{d.Flow}|{d.Id}";
+    private static string HardwareKey(HardwareDevice d) => $"HW|{d.ContainerId}";
+
+    private static string GetHardwareGlyph(HardwareDevice d) => d.PrimaryCategory switch
+    {
+        var c when c.StartsWith("Display.Monitor", StringComparison.OrdinalIgnoreCase) => "\uE7F4",
+        var c when c.StartsWith("Input.Keyboard", StringComparison.OrdinalIgnoreCase) => "\uE765",
+        var c when c.StartsWith("Input.Mouse", StringComparison.OrdinalIgnoreCase) => "\uE962",
+        var c when c.StartsWith("Input.Gaming", StringComparison.OrdinalIgnoreCase) => "\uE7FC",
+        var c when c.StartsWith("Audio.Earbuds", StringComparison.OrdinalIgnoreCase) => "\uE7F6",
+        var c when c.StartsWith("Audio", StringComparison.OrdinalIgnoreCase) => "\uE95B",
+        var c when c.StartsWith("Communication.Phone", StringComparison.OrdinalIgnoreCase) => "\uE8EA",
+        var c when c.StartsWith("Network", StringComparison.OrdinalIgnoreCase) => "\uE701",
+        var c when c.StartsWith("Storage", StringComparison.OrdinalIgnoreCase) => "\uEDA2",
+        _ => "\uE88E"
+    };
 
     private static string GetDeviceGlyph(AudioDevice d)
     {
